@@ -1,6 +1,7 @@
 using OpenCvSharp;
 using XXB.Core.Abstractions;
 using XXB.Core.Fishing;
+using XXB.Windows.Capture;
 
 namespace XXB.Windows.Inference;
 
@@ -15,7 +16,7 @@ public sealed class CoastlineMotion : IDisposable
     public CoastlineMotionState Observe(CapturedFrame frame, byte[] masks, int width, int height, int feetX, int feetY,
         TimeSpan now, CoastlineDecision previousAction)
     {
-        using var bgra = Mat.FromPixelData(frame.Height, frame.Width, MatType.CV_8UC4, frame.Bgra.ToArray());
+        using var bgra = CapturedFrameMat.Create(frame);
         using var small = new Mat();
         Cv2.Resize(bgra, small, new Size(width, height), interpolation: InterpolationFlags.Area);
         using var gray = new Mat();

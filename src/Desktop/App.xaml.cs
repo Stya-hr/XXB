@@ -1,17 +1,32 @@
+using System.ComponentModel;
 using System.Windows;
 using XXB.Desktop.Session;
 using XXB.Desktop.Themes;
 using XXB.Desktop.ViewModels;
+using XXB.Desktop.Views;
+using XXB.Windows.Inference;
 using XXB.Windows.Storage;
 
 namespace XXB.Desktop;
 
 public partial class App : Application
 {
-    private IDisposable? workingSession;
+    private WorkingSession? workingSession;
+    private bool closingSession;
+    private bool sessionClosed;
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (e.Args is [RuntimeEnvironmentCheck.WorkerArgument, var component])
+        {
+            Shutdown(RuntimeEnvironmentCheck.RunWorker(component));
+            return;
+        }
+        if (e.Args is [NvidiaOnnxSession.WorkerArgument, var channel, var backend, var model, var cacheDirectory])
+        {
+            Shutdown(NvidiaOnnxSession.RunWorker(channel, backend, model, cacheDirectory));
+            return;
+        }
         base.OnStartup(e);
         if (!StartupElevation.TryEnsure(e.Args))
         {
@@ -24,9 +39,48 @@ public partial class App : Application
             : new WorkingSession(PortableStore.ForApplication(e.Args.Contains("--development")));
         ThemeManager.ApplyStartupDefault();
         AccentThemeManager.Apply(session.AccentThemeKey);
-        workingSession = session as IDisposable;
+        workingSession = session as WorkingSession;
+
+        var restoreShutdownMode = false;
+        var originalShutdownMode = ShutdownMode;
+        if (workingSession is { HasSeenOpenSourceNotice: false } firstRunSession)
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            if (!FirstRunNoticeDialog.IsAcknowledged(new FirstRunNoticeDialog().ShowDialog()))
+            {
+                Shutdown();
+                return;
+            }
+
+            firstRunSession.MarkOpenSourceNoticeSeen();
+            restoreShutdownMode = true;
+        }
+
         MainWindow = new MainWindow { DataContext = new WorkbenchViewModel(session) };
+        if (workingSession is not null)
+            MainWindow.Closing += OnMainWindowClosing;
         MainWindow.Show();
+        if (restoreShutdownMode)
+            ShutdownMode = originalShutdownMode;
+    }
+
+    private async void OnMainWindowClosing(object? sender, CancelEventArgs e)
+    {
+        if (sessionClosed || workingSession is not { } session || sender is not Window window)
+            return;
+
+        e.Cancel = true;
+        if (closingSession)
+            return;
+        closingSession = true;
+
+        await System.Windows.Threading.Dispatcher.Yield();
+        var cleanupFailure = await session.ShutdownAsync();
+        if (cleanupFailure is not null)
+            MessageBox.Show(window, cleanupFailure, "日志清理", MessageBoxButton.OK, MessageBoxImage.Warning);
+
+        sessionClosed = true;
+        window.Close();
     }
 
     protected override void OnExit(ExitEventArgs e)

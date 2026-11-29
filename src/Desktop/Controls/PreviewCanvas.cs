@@ -235,7 +235,7 @@ public sealed class PreviewCanvas : FrameworkElement
         DrawRegion(PreviewMarker.BiteRegion, "咬钩", BitePen, ToRect(reel.BiteRegion));
         DrawRegion(PreviewMarker.ReelRegion, "拉线", ReelPen, ToRect(reel.TensionRegion));
         if (Shows(PreviewMarker.Feet))
-            Cross(feet, ReelPen, "脚下橙点");
+            Cross(feet, ReelPen, "人物基准点");
 
         if (detail?.Detections.Boxes is { } boxes)
             foreach (var box in boxes)

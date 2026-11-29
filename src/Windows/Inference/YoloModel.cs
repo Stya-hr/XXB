@@ -2,12 +2,17 @@ using Microsoft.ML.OnnxRuntime.Tensors;
 using OpenCvSharp;
 using XXB.Core.Abstractions;
 using XXB.Core.Fishing;
+using XXB.Windows.Capture;
 
 namespace XXB.Windows.Inference;
 
-public sealed partial class YoloModel(string path, bool directMl) : IDisposable
+public sealed partial class YoloModel(string path, OnnxBackend backend, string? cacheDirectory = null,
+    CancellationToken cancellationToken = default) : IDisposable
 {
-    private readonly OnnxModel model = new(path, directMl);
+    private readonly OnnxModel model = new(path, backend, cacheDirectory, cancellationToken);
+
+    public YoloModel(string path, bool directMl)
+        : this(path, directMl ? OnnxBackend.DirectML : OnnxBackend.CPU) { }
 
     public (FishingPoint? Fish, FishingPoint? Float) Detect(CapturedFrame frame, float threshold,
         float? floatThreshold = null, float? alternateThreshold = null)
@@ -140,7 +145,7 @@ public sealed partial class YoloModel(string path, bool directMl) : IDisposable
         var resizedHeight = Math.Clamp((int)Math.Round(frame.Height * scale), 1, height);
         var padX = (width - resizedWidth) / 2;
         var padY = (height - resizedHeight) / 2;
-        using var input = Mat.FromPixelData(frame.Height, frame.Width, MatType.CV_8UC4, frame.Bgra.ToArray());
+        using var input = CapturedFrameMat.Create(frame);
         using var resized = new Mat();
         Cv2.Resize(input, resized, new Size(resizedWidth, resizedHeight));
         var plane = width * height;

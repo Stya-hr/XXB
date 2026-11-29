@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.IO;
 using XXB.Core.Abstractions;
 using XXB.Core.Fishing;
 using XXB.Windows.Inference;
@@ -9,9 +8,9 @@ namespace XXB.Desktop.Session;
 
 internal sealed partial class WorkingSession
 {
-    private CancellationTokenSource? calibrationSource;
+    private SessionRun? calibrationRun;
     private (double? X, double? Y) calibrationResult;
-    public bool CalibrationRunning => calibrationSource is not null;
+    public bool CalibrationRunning => calibrationRun is not null;
     public bool CanApplyCalibration => !CalibrationRunning && (calibrationResult.X.HasValue || calibrationResult.Y.HasValue);
     public string CalibrationStatus { get; private set; } = "";
 
@@ -19,23 +18,23 @@ internal sealed partial class WorkingSession
     {
         if (!enabled)
         {
-            if (calibrationSource is not null)
+            if (calibrationRun is { } current)
             {
-                calibrationSource.Cancel();
+                current.Source.Cancel();
                 ReleaseFishingInput();
             }
             return;
         }
-        if (CalibrationRunning || SafeMode || running.ContainsKey(ModuleId.Fishing))
+        if (disposed || CalibrationRunning || SafeMode || running.ContainsKey(ModuleId.Fishing))
             return;
-        var source = new CancellationTokenSource();
-        calibrationSource = source;
+        var run = new SessionRun();
+        calibrationRun = run;
         calibrationResult = default;
         CalibrationStatus = "请切回已绑定的游戏窗口";
         UpdateCapture();
         Log(LogLevel.Normal, "校准", "开始测定拖漂系数");
         Notify();
-        _ = CalibrateAsync(source);
+        _ = CalibrateAsync(run);
     }
 
     public void ApplyCalibration()
@@ -66,18 +65,18 @@ internal sealed partial class WorkingSession
         }
     }
 
-    private async Task CalibrateAsync(CancellationTokenSource source)
+    private async Task CalibrateAsync(SessionRun run)
     {
+        var source = run.Source;
         var token = source.Token;
         var route = settings.Fish;
         var options = settings.Fishing ?? new();
-        var modelPath = Path.Combine(AppContext.BaseDirectory, "assets", "fish",
-            string.IsNullOrEmpty(route.Model) ? "best.onnx" : Path.GetFileName(route.Model));
         CapturedFrame? target = null;
         long previousSequence = 0;
         try
         {
-            using var model = await Task.Run(() => new YoloModel(modelPath, route.Backend == Backend.DirectML), token);
+            using var model = await Task.Run(() =>
+                OpenYoloModel(YoloModelKind.Fish, route.Model, route.Backend, token), token);
             var wait = Stopwatch.StartNew();
             while (wait.Elapsed < TimeSpan.FromSeconds(12))
             {
@@ -131,8 +130,9 @@ internal sealed partial class WorkingSession
         finally
         {
             ReleaseFishingInput();
-            calibrationSource = null;
+            calibrationRun = null;
             source.Dispose();
+            run.Completion.SetResult();
             UpdateCapture();
             Notify();
         }

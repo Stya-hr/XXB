@@ -1,0 +1,137 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using XXB.Desktop;
+using XXB.Desktop.Controls;
+using XXB.Desktop.Session;
+using XXB.Desktop.ViewModels;
+using XXB.Windows.Inference;
+using XXB.Windows.Storage;
+
+internal static partial class Program
+{
+    private static void TestInferenceDeviceLock()
+    {
+        var root = Path.Combine(AppContext.BaseDirectory, $"inference-lock-{Guid.NewGuid():N}");
+        try
+        {
+            using var session = new WorkingSession(new PortableStore(root));
+            Check(!session.SafeMode, "safe mode is off by default for a new profile");
+            session.SetSafeMode(true);
+            session.SetFishingOptions(session.FishingOptions with { AutoFind = true, AutoPatrol = true, Reel = false, Stamina = false });
+            var fish = session.GetInference(InferenceTask.Detection) with { Backend = Backend.CPU };
+            var patrol = session.GetInference(InferenceTask.LineSegmentation) with { Backend = Backend.DirectML };
+            session.SetInference(InferenceTask.Detection, fish);
+            session.SetInference(InferenceTask.LineSegmentation, patrol);
+            var app = new App();
+            app.InitializeComponent();
+            var vm = new WorkbenchViewModel(session);
+            var window = new MainWindow { DataContext = vm };
+            window.Show();
+            try
+            {
+                Check(vm.Backends.SequenceEqual([Backend.CPU, Backend.DirectML, Backend.CUDA, Backend.TensorRT]),
+                    "the same workbench offers four backends");
+
+                vm.Navigate.Execute("Fishing");
+                SlidingTabControl? tabs = null;
+                Check(PumpUntil(() => (tabs = FindVisual<SlidingTabControl>(window,
+                    t => t.Items.Count == 6)) is { IsVisible: true }, 3000), "the fishing tabs are visible");
+                tabs!.SetCurrentValue(Selector.SelectedIndexProperty, 2);
+                Check(PumpUntil(() => FindVisual<ComboBox>(window, c => c.Name == "DetectionDevice") is
+                    { IsVisible: true, IsEnabled: true, SelectedItem: Backend.CPU }, 3000), "idle fish device picker is editable");
+                tabs.SetCurrentValue(Selector.SelectedIndexProperty, 1);
+                Check(PumpUntil(() => FindVisual<ComboBox>(window, c => c.Name == "PatrolDevice") is
+                    { IsVisible: true, IsEnabled: true, SelectedItem: Backend.DirectML }, 3000), "idle patrol device picker is editable");
+
+                session.SetModuleRunning(ModuleId.Fishing, true);
+                Check(session.GetModule(ModuleId.Fishing).IsRunning && !vm.CanEditInferenceDevice &&
+                    FindVisual<ComboBox>(window, c => c.Name == "PatrolDevice") is { IsEnabled: false },
+                    "patrol picker locks during fishing");
+                tabs.SetCurrentValue(Selector.SelectedIndexProperty, 2);
+                Check(PumpUntil(() => FindVisual<ComboBox>(window, c => c.Name == "DetectionDevice") is
+                    { IsEnabled: false }, 3000), "fish picker locks during fishing");
+                session.SetInference(InferenceTask.Detection, fish with { Backend = Backend.CUDA });
+                session.SetInference(InferenceTask.LineSegmentation, patrol with { Backend = Backend.TensorRT });
+                Check(session.GetInference(InferenceTask.Detection) == fish &&
+                    session.GetInference(InferenceTask.LineSegmentation) == patrol,
+                    "the session rejects backend changes during fishing");
+
+                session.SetModuleRunning(ModuleId.Fishing, false);
+                Check(PumpUntil(() => !session.GetModule(ModuleId.Fishing).IsRunning && vm.CanEditInferenceDevice, 5000),
+                    "the same workbench unlocks after fishing stops");
+                vm.DetectionBackend = Backend.DirectML;
+                vm.LineBackend = Backend.CPU;
+                session.SetModuleRunning(ModuleId.Fishing, true);
+                Check(session.GetModule(ModuleId.Fishing).IsRunning && vm.DetectionBackend == Backend.DirectML &&
+                    vm.LineBackend == Backend.CPU && !vm.CanEditInferenceDevice,
+                    "an independent pair takes effect for the next run without restarting the workbench");
+                session.SetModuleRunning(ModuleId.Fishing, false);
+                Check(PumpUntil(() => !session.GetModule(ModuleId.Fishing).IsRunning, 5000), "fishing stops cleanly");
+            }
+            finally
+            {
+                window.Close();
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+        Console.WriteLine("PASS fishing backend lock and stopped-only switching");
+    }
+
+    private static void TestInferenceMatrix(string assets, string cache)
+    {
+        var fishPath = Path.Combine(assets, "fish", YoloModelCatalog.FishDefault);
+        var whitePath = Path.Combine(assets, "baixian", YoloModelCatalog.WhiteLineDefault);
+        var coastPath = Path.Combine(assets, "haiyang", YoloModelCatalog.CoastlineDefault);
+        var backends = Enum.GetValues<OnnxBackend>();
+        foreach (var fishBackend in backends)
+        {
+            using var fish = new OnnxModel(fishPath, fishBackend, cache);
+            var fishInput = CreateInput(fish);
+            foreach (var patrolBackend in backends.Where(backend => backend != fishBackend))
+            {
+                TestPatrol("white line", whitePath, 1, patrolBackend);
+                TestPatrol("coastline", coastPath, 2, patrolBackend);
+            }
+
+            void TestPatrol(string name, string modelPath, int expectedOutputs, OnnxBackend patrolBackend)
+            {
+                using var patrol = new OnnxModel(modelPath, patrolBackend, cache);
+                var patrolInput = CreateInput(patrol);
+                using var start = new Barrier(2);
+                for (var i = 0; i < 3; i++)
+                {
+                    Parallel.Invoke(() => Run(fish, fishInput, 1), () => Run(patrol, patrolInput, expectedOutputs));
+                }
+                Console.WriteLine($"PASS fish={fishBackend}, {name}={patrolBackend} (3 paired runs)");
+
+                void Run(OnnxModel model, (float[] Data, int H, int W) input, int outputCount)
+                {
+                    Check(start.SignalAndWait(TimeSpan.FromSeconds(15)), "both routes enter inference together");
+                    var output = model.RunOutputs(input.Data, input.H, input.W);
+                    Check(output.Length == outputCount && output.All(t => t.Length > 0 && t.All(float.IsFinite)),
+                        $"{name} and fish yield finite output tensors");
+                }
+            }
+        }
+        Check(Directory.EnumerateFiles(cache, "*.engine", SearchOption.AllDirectories)
+                .Select(Path.GetDirectoryName).Distinct().Count() >= 3,
+            "TensorRT generated engines for fish, white line, and coastline");
+
+        static (float[] Data, int H, int W) CreateInput(OnnxModel model)
+        {
+            var height = model.InputDimensions[2];
+            var width = model.InputDimensions[3];
+            var data = new float[3 * height * width];
+            var random = new Random(23);
+            for (var i = 0; i < data.Length; i++)
+                data[i] = random.NextSingle();
+            return (data, height, width);
+        }
+    }
+}

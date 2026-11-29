@@ -9,6 +9,9 @@ namespace XXB.Desktop.Session;
 
 internal sealed partial class WorkingSession
 {
+    private static readonly TimeSpan PostToolStaminaWindow = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan PostToolStaminaInterval = TimeSpan.FromMilliseconds(500);
+    private const int StaminaDetectionHitThreshold = 2;
     private readonly FishingInput input = new();
     private long patrolMovementUntil;
     private bool isReeling;
@@ -18,15 +21,15 @@ internal sealed partial class WorkingSession
     private async Task RunFishingAsync(CancellationToken cancellationToken, FishingRunLog? runLog = null)
     {
         var options = settings.Fishing ?? new();
-        using var fish = options.AutoFind ? new YoloRoute("fish", "best.onnx") : null;
+        using var fish = options.AutoFind ? new YoloRoute(this, YoloModelKind.Fish, cancellationToken) : null;
         using var vision = options.Reel || options.Stamina
             ? new FishingVision(Path.Combine(AppContext.BaseDirectory, "assets", "templates"),
-                options.ReelVision, options.StaminaVision, options.Reel, store.DataDirectory,
+                options.ReelVision, options.Reel, store.DataDirectory,
                 Path.Combine(AppContext.BaseDirectory, "assets", "ocr"))
             : null;
         var useCoast = options.PatrolMethod == PatrolMethod.Coastline;
         var coastOptions = options.Coastline ?? new();
-        using var line = useCoast ? new YoloRoute("haiyang", "haiyang.onnx") : new YoloRoute("baixian", "baixain.onnx");
+        using var line = new YoloRoute(this, useCoast ? YoloModelKind.Coastline : YoloModelKind.WhiteLine, cancellationToken);
         using var coastMotion = useCoast ? new CoastlineMotion() : null;
         var cycle = new FishingCycle(options);
         var lineOptions = options.WhiteLine ?? new();
@@ -37,9 +40,9 @@ internal sealed partial class WorkingSession
         var clock = Stopwatch.StartNew();
         var lastClick = TimeSpan.FromSeconds(-1);
         var nextBiteScan = TimeSpan.Zero;
-        var nextStaminaScan = TimeSpan.Zero;
-        var staminaUntil = TimeSpan.FromSeconds(2);
-        var staminaHits = 0;
+        using var staminaScanCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task<bool>? staminaScan = null;
+        var staminaScanStarted = false;
         var searchDelay = TimeSpan.FromSeconds(options.AutoFind ? findOptions.WaitSeconds : 0);
         var searchCooldown = searchDelay;
         long sequence = 0;
@@ -54,7 +57,7 @@ internal sealed partial class WorkingSession
                     UpdateRoute(fish, InferenceTask.Detection);
                 var needPatrol = options.AutoPatrol && cycle.Stage == FishingStage.Search && clock.Elapsed >= searchCooldown;
                 if (needPatrol)
-                    UpdateRoute(line, InferenceTask.LineSegmentation, useCoast ? coastOptions.Model : null);
+                    UpdateRoute(line, InferenceTask.LineSegmentation, useCoast ? coastOptions.Model ?? "" : null);
 
                 var snapshot = capture.Latest;
                 if (snapshot.Frame is not { } frame || frame.Sequence == sequence)
@@ -183,17 +186,17 @@ internal sealed partial class WorkingSession
 
                 var stage = cycle.Stage;
                 if (stage != FishingStage.Reel)
+                {
                     loggedNewCatchCue = null;
-                var scanStamina = options.Stamina && now < staminaUntil && now >= nextStaminaScan;
+                    staminaScanStarted = false;
+                }
                 var listen = options.Reel && stage == FishingStage.Search && now >= nextBiteScan;
-                if (scanStamina)
-                    nextStaminaScan = now + TimeSpan.FromMilliseconds(500);
                 if (listen)
                     nextBiteScan = now + TimeSpan.FromMilliseconds(150);
                 var observed = vision is null
                     ? new FishingFrame(fishPosition, floatPosition, false, false, false)
                     : await Task.Run(() => vision.Observe(frame, stage, fishPosition, floatPosition,
-                        scanStamina, listen), cancellationToken);
+                        listen), cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (capture.Latest.Frame is not { } active || active.Window != frame.Window || active.ProcessId != frame.ProcessId)
                 {
@@ -209,22 +212,35 @@ internal sealed partial class WorkingSession
                     loggedNewCatchCue = cue;
                     Log(LogLevel.Normal, "钓鱼", $"新收获对话首段匹配标记：{cue}，开始点击识别区域");
                 }
-                if (scanStamina && observed.LowStamina && ++staminaHits >= 2)
+                if (staminaScan is { IsCompleted: true } completedScan)
                 {
-                    staminaUntil = TimeSpan.Zero;
-                    Log(LogLevel.Normal, "钓鱼", SafeMode ? "检测到耐力见底" : "检测到耐力见底，尝试补充");
-                    if (input.PressStamina(frame, SafeMode))
+                    staminaScan = null;
+                    if (completedScan.IsCompletedSuccessfully && completedScan.Result &&
+                        capture.Latest.Frame is { } staminaFrame &&
+                        staminaFrame.Window == frame.Window && staminaFrame.ProcessId == frame.ProcessId)
                     {
-                        try { await Task.Delay(80, cancellationToken); }
-                        finally { input.ReleaseStamina(); }
+                        Log(LogLevel.Normal, "钓鱼", SafeMode ? "检测到体力见底" : "检测到体力见底，尝试补充");
+                        if (input.PressStamina(staminaFrame, SafeMode))
+                        {
+                            try { await Task.Delay(80, cancellationToken); }
+                            finally { input.ReleaseStamina(); }
+                        }
                     }
+                    else if (completedScan.IsFaulted)
+                        Log(LogLevel.Error, "钓鱼", $"体力检测失败：{completedScan.Exception?.GetBaseException().Message}");
+                }
+                if (options.Stamina && stage == FishingStage.Reel && observed.Tool &&
+                    !staminaScanStarted && staminaScan is null)
+                {
+                    staminaScanStarted = true;
+                    staminaScan = Task.Run(
+                        () => ScanStaminaAfterToolAsync(frame.Window, frame.ProcessId, options.StaminaVision,
+                            staminaScanCancellation.Token),
+                        CancellationToken.None);
                 }
                 var actions = cycle.Tick(observed, now);
                 if (stage != FishingStage.Search && cycle.Stage == FishingStage.Search)
                 {
-                    staminaHits = 0;
-                    staminaUntil = now + TimeSpan.FromSeconds(2);
-                    nextStaminaScan = now;
                     nextBiteScan = now + TimeSpan.FromSeconds(2);
                     searchCooldown = now + searchDelay;
                 }
@@ -248,7 +264,7 @@ internal sealed partial class WorkingSession
                     FishingStage.Cast => "抛竿",
                     FishingStage.Drag => "拖动水漂",
                     FishingStage.Bite => "等待咬钩",
-                    _ => observed.LowStamina ? "等待耐力恢复" : "收线"
+                    _ => observed.LowStamina ? "等待体力恢复" : "收线"
                 };
                 SetPhase(ModuleId.Fishing, phase);
                 if (runLog is not null && cycle.LastTransition is { } transition)
@@ -307,9 +323,42 @@ internal sealed partial class WorkingSession
         }
         finally
         {
+            staminaScanCancellation.Cancel();
+            if (staminaScan is not null)
+            {
+                try { await staminaScan; }
+                catch (OperationCanceledException) when (staminaScanCancellation.IsCancellationRequested) { }
+                catch (Exception error) { Log(LogLevel.Error, "钓鱼", $"体力检测失败：{error.Message}"); }
+            }
             FishingPreview = null;
             ReleaseFishingInput();
         }
+    }
+
+    private async Task<bool> ScanStaminaAfterToolAsync(nint window, uint processId,
+        StaminaVisionOptions visionOptions, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var lastSequence = -1L;
+        var hits = 0;
+        while (Stopwatch.GetElapsedTime(started) < PostToolStaminaWindow)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (capture.Latest.Frame is { } frame)
+            {
+                if (frame.Window != window || frame.ProcessId != processId)
+                    return false;
+                if (frame.Sequence != lastSequence)
+                {
+                    lastSequence = frame.Sequence;
+                    var lowStamina = FishingVision.DetectStamina(frame, visionOptions);
+                    if (lowStamina && ++hits >= StaminaDetectionHitThreshold)
+                        return true;
+                }
+            }
+            await Task.Delay(PostToolStaminaInterval, cancellationToken).ConfigureAwait(false);
+        }
+        return false;
     }
 
     private string FishingStartMessage()
@@ -321,14 +370,13 @@ internal sealed partial class WorkingSession
         if (options.AutoFind) steps.Add("找鱼");
         if (options.Cast) steps.Add("抛竿");
         if (options.Reel) steps.Add("收线");
-        if (options.Stamina) steps.Add("耐力检测");
+        if (options.Stamina) steps.Add("体力检测");
         return $"已启动｜模板：{SelectedFishingTemplate ?? "未选择"}｜安全模式：{(SafeMode ? "开启" : "关闭")}" +
-            $"｜启用项：{(steps.Count == 0 ? "无" : string.Join("、", steps))}";
+            $"｜启用项：{(steps.Count == 0 ? "无" : string.Join(" - ", steps))}";
     }
 
     private void LogFishingTransition(FishingTransition transition, string phase)
     {
-        var elapsed = $"{transition.StageElapsed.TotalSeconds:0.0} 秒";
         var message = transition.Reason switch
         {
             FishingTransitionReason.FishLocated => "已稳定检测到目标，开始调整视角",
@@ -336,16 +384,16 @@ internal sealed partial class WorkingSession
             FishingTransitionReason.CastDisabled => $"抛竿未启用，返回{phase}",
             FishingTransitionReason.CastAligned => "目标已到位，进入抛竿阶段",
             FishingTransitionReason.FloatLocated => "已检测到水漂，进入拖漂阶段",
-            FishingTransitionReason.FloatTimeout => $"{elapsed}内未检测到水漂，退回调整视角",
+            FishingTransitionReason.FloatTimeout => "未检测到水漂，退回调整视角",
             FishingTransitionReason.FloatLost => $"水漂丢失，返回{phase}",
-            FishingTransitionReason.DragUnverified => $"拖漂未启用闭合验证，进入{phase}",
-            FishingTransitionReason.DragAligned => $"水漂已到位，进入{phase}",
+            FishingTransitionReason.DragUnverified or FishingTransitionReason.DragAligned =>
+                $"拖漂阶段结束，进入{phase}",
             FishingTransitionReason.DragLimit => $"拖漂达到调整上限，返回{phase}",
             FishingTransitionReason.BiteDetected => $"检测到咬钩，进入{phase}",
-            FishingTransitionReason.BiteTimeout => $"等待 {elapsed} 未检测到咬钩，返回{phase}",
-            FishingTransitionReason.NewCatch => $"识别到新收获｜首段匹配标记：{transition.Evidence ?? "未知"}｜返回{phase}｜收线耗时 {elapsed}",
-            FishingTransitionReason.ToolVisible => $"检测到工具界面，结束收线｜未确认收获｜耗时 {elapsed}",
-            FishingTransitionReason.ReelTimeout => $"收线超时，返回{phase}｜未确认收获｜耗时 {elapsed}",
+            FishingTransitionReason.BiteTimeout => $"未检测到咬钩，返回{phase}",
+            FishingTransitionReason.NewCatch => $"识别到新收获｜首段匹配标记：{transition.Evidence ?? "未知"}｜返回{phase}",
+            FishingTransitionReason.ToolVisible => "收线阶段结束",
+            FishingTransitionReason.ReelTimeout => $"收线超时，返回{phase}｜未确认收获",
             _ => phase
         };
         var level = transition.Reason is FishingTransitionReason.FloatTimeout or FishingTransitionReason.DragLimit
@@ -355,7 +403,6 @@ internal sealed partial class WorkingSession
 
     internal sealed class FishingRunLog
     {
-        private readonly long started = Stopwatch.GetTimestamp();
         private bool redLineDetected;
 
         public bool ObserveRedLine(FishingStage stage, bool detected)
@@ -366,8 +413,7 @@ internal sealed partial class WorkingSession
             return shouldLog;
         }
 
-        public string Summary(string result) =>
-            $"{result}｜运行 {Stopwatch.GetElapsedTime(started).TotalSeconds:0.0} 秒";
+        public string Summary(string result) => result;
     }
 
     private void UpdateRoute(YoloRoute route, InferenceTask task, string? modelOverride = null)
@@ -416,7 +462,13 @@ internal sealed partial class WorkingSession
         input.ReleaseForward();
     }
 
-    private sealed class YoloRoute(string directory, string defaultName) : IDisposable
+    private YoloModel OpenYoloModel(YoloModelKind kind, string model, Backend backend, CancellationToken cancellationToken)
+    {
+        var settings = this.ResolveYolo(kind, model, backend);
+        return new(settings.Path, settings.Backend, settings.CacheDirectory, cancellationToken);
+    }
+
+    private sealed class YoloRoute(WorkingSession session, YoloModelKind kind, CancellationToken cancellationToken) : IDisposable
     {
         private Task<YoloModel>? pending;
         private (string Model, Backend Backend)? requested;
@@ -448,9 +500,8 @@ internal sealed partial class WorkingSession
             if (pending is null && Current != choice)
             {
                 requested = choice;
-                pending = Task.Run(() => new YoloModel(Path.Combine(AppContext.BaseDirectory, "assets", directory,
-                    string.IsNullOrEmpty(choice.Model) ? defaultName : Path.GetFileName(choice.Model)),
-                    choice.Backend == Backend.DirectML));
+                pending = Task.Run(() => session.OpenYoloModel(kind, choice.Model, choice.Backend, cancellationToken),
+                    cancellationToken);
             }
             return null;
         }

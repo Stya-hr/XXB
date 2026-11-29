@@ -2,7 +2,7 @@ namespace XXB.Core.Fishing;
 
 public enum PatrolMethod { WhiteLine, Coastline }
 
-public sealed record CoastlineOptions(string Model = "haiyang.onnx", int Confidence = 35, int MaskThreshold = 50,
+public sealed record CoastlineOptions(string Model = "", int Confidence = 35, int MaskThreshold = 50,
     int TargetX = 50, int ShoreGap = 120, double DockBack = 1.5, double DockRight = 3, double DockForward = 3,
     double DockCooldown = 3, int DockConfirm = 3, int TurnSpeed = 1000, int MinimumTurnSpeed = 1500);
 

@@ -34,56 +34,6 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        if (args is ["--logs"])
-        {
-            TestLogs();
-            return;
-        }
-        if (args is ["--layout-ui"])
-        {
-            TestLayoutUi();
-            return;
-        }
-        if (args is ["--module-hotkeys"])
-        {
-            TestModuleHotkeys();
-            return;
-        }
-        if (args is ["--accent-themes"])
-        {
-            TestAccentThemes();
-            return;
-        }
-        if (args is ["--themes"])
-        {
-            TestThemes();
-            return;
-        }
-        if (args is ["--fishing-image-search"])
-        {
-            TestFishingImageSearch();
-            return;
-        }
-        if (args is ["--fishing-new-catch-ocr"])
-        {
-            TestFishingNewCatchOcr(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "assets")));
-            return;
-        }
-        if (args is ["--fishing-cycle"])
-        {
-            TestFishing();
-            return;
-        }
-        if (args is ["--fishing-background-input"])
-        {
-            TestBackgroundInput();
-            return;
-        }
-        if (args is ["--native-module-isolation"])
-        {
-            TestNativeModuleIsolation();
-            return;
-        }
         if (args is ["--capture-target", var title, .. var targetOptions])
         {
             var application = new Application();
@@ -107,56 +57,15 @@ internal static partial class Program
             application.Run(window);
             return;
         }
-        if (args is ["--shared-controls" or "--debug-tab-transition" or "--switch-interaction"])
+        if (args is ["--nunit-test", var testName, .. var testArguments])
         {
-            var application = new App();
-            application.InitializeComponent();
-            var viewModel = new WorkbenchViewModel(new PreviewSession());
-            var window = new MainWindow { DataContext = viewModel };
-            application.MainWindow = window;
-            window.Show();
-            window.UpdateLayout();
-            if (args[0] == "--shared-controls")
-                TestSharedControls(window, viewModel);
-            else if (args[0] == "--switch-interaction")
-                TestSwitchInteraction(window, viewModel);
-            else
-                TestTabTransitions(window, viewModel);
-            window.Close();
-            return;
-        }
-        if (args is ["--preview-overlay"])
-        {
-            TestRegionPreview();
-            TestPreviewOverlay();
-            return;
-        }
+            if (!Enum.TryParse<NUnitTestCase>(testName, ignoreCase: true, out var testCase) ||
+                !Enum.IsDefined(testCase))
+                throw new ArgumentException($"Unknown NUnit test case '{testName}'.", nameof(args));
 
-        TestRecognition();
-        TestFishing();
-        TestWhiteLinePatrol();
-        TestCoastlinePatrol();
-        Check(ScaleCalibration.RecommendedScale([3.1, 3.2, 3.3, 3.4, 19]) == 3.25, "calibration filters isolated measurements");
-        TestSharedCapture();
-        TestStaleCapture();
-        TestLegacyImport();
-        TestFishingTemplates();
-        TestRegionMigration();
-        TestPortableStorePathSelection();
-        TestAdministratorPreference();
-        if (args is ["--native" or "--native-cpu", var assets])
-        {
-            var useDirectMl = args[0] == "--native";
-            TestPrintWindow();
-            TestBackgroundInput();
-            TestModels(Path.GetFullPath(assets), useDirectMl);
-            TestCoastlineMotion();
-            TestWorkbench(useDirectMl);
-            TestRegionPreview();
+            RunNUnitTest(testCase, testArguments);
+            return;
         }
-        if (args is ["--recorded", var assetRoot, .. var paths])
-            TestRecordedFrames(Path.GetFullPath(assetRoot), paths);
-        Console.WriteLine("All selected checks passed.");
     }
 
     private static void TestPortableStorePathSelection()
@@ -228,6 +137,65 @@ internal static partial class Program
         Console.WriteLine("PASS administrator startup preference persistence");
     }
 
+    private static void TestFirstRunNotice()
+    {
+        const string expectedMessage = "XXB 是免费的独立开源项目，在github上即可免费下载。";
+        var root = Path.Combine(AppContext.BaseDirectory, $"first-run-notice-{Guid.NewGuid():N}");
+        var store = new PortableStore(root);
+        try
+        {
+            using (var firstRun = new WorkingSession(store))
+            {
+                Check(!firstRun.HasSeenOpenSourceNotice, "new settings show the first-run notice");
+                firstRun.MarkOpenSourceNoticeSeen();
+                Check(firstRun.HasSeenOpenSourceNotice, "acknowledging the notice updates session state");
+            }
+
+            var persisted = store.Read<JsonElement>("config/settings.json");
+            Check(persisted.GetProperty("OpenSourceNoticeSeen").GetBoolean(),
+                "notice acknowledgement is persisted in settings");
+
+            using (var restarted = new WorkingSession(store))
+                Check(restarted.HasSeenOpenSourceNotice, "restarted session does not show the notice again");
+
+            var app = new App();
+            app.InitializeComponent();
+            app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var dialog = new FirstRunNoticeDialog();
+            Check(dialog.NoticeMessage == expectedMessage, "notice displays only the requested sentence");
+            Check(dialog.Width == 520 && dialog.SizeToContent == SizeToContent.Height &&
+                dialog.ResizeMode == ResizeMode.NoResize,
+                "notice sizes to its wrapped content without a maximize control");
+            Check(Equals(((Button)dialog.FindName("AcknowledgeButton")!).Content, "知道了") &&
+                Equals(((Button)dialog.FindName("DeclineButton")!).Content, "我不知道"),
+                "notice exposes explicit continue and decline choices");
+            var acknowledgeButton = (Button)dialog.FindName("AcknowledgeButton")!;
+            var declineButton = (Button)dialog.FindName("DeclineButton")!;
+            Check(acknowledgeButton.IsDefault && declineButton.IsCancel,
+                "notice supports Enter to continue and Escape to decline");
+            Check(FirstRunNoticeDialog.IsAcknowledged(true) &&
+                !FirstRunNoticeDialog.IsAcknowledged(false) &&
+                !FirstRunNoticeDialog.IsAcknowledged(null),
+                "only an explicit acknowledgement continues startup");
+
+            dialog.Show();
+            dialog.UpdateLayout();
+            var message = (TextBlock)dialog.FindName("MessageText")!;
+            var messageContentHeight = message.DesiredSize.Height - message.Margin.Top - message.Margin.Bottom;
+            Check(message.ActualHeight > 0 &&
+                message.ActualHeight + 1 >= messageContentHeight,
+                $"notice text fits its measured layout (actual={message.ActualHeight}, required={messageContentHeight})");
+            dialog.Close();
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+
+        Console.WriteLine("PASS first-run open-source notice and persistence");
+    }
+
     private static void TestRecognition()
     {
         var history = new RecognitionHistory(new Dictionary<string, string> { ["鲑鱼"] = "河流" },
@@ -246,6 +214,8 @@ internal static partial class Program
     private static void TestFishing()
     {
         var fishingLog = new WorkingSession.FishingRunLog();
+        Check(fishingLog.Summary("正常结束") == "正常结束",
+            "fishing run summaries omit total runtime");
         Check(!fishingLog.ObserveRedLine(FishingStage.Reel, false),
             "red-line absence does not produce a log event");
         Check(fishingLog.ObserveRedLine(FishingStage.Reel, true) &&
@@ -403,26 +373,65 @@ internal static partial class Program
         using var capture = new SharedCapture(source);
         var callerThread = Environment.CurrentManagedThreadId;
         capture.Start(new WindowIdentity("first", "test.exe", ""));
-        Check(capture.Latest.Frame is null && source.CaptureCount == 0, "start waits for the shared dispatcher tick");
-        Check(capture.CaptureNext() && capture.Latest.Frame?.Width == 1, "first dispatcher tick publishes a frame");
-        Check(source.LastThreadId == callerThread, "capture runs on the caller thread");
+        Check(WaitUntil(() => capture.Latest.Frame?.Width == 1, 1000), "background worker publishes the first frame");
+        Check(source.LastThreadId != callerThread, "capture runs off the caller thread");
         capture.Stop();
         Check(capture.Latest.Frame is null, "stop clears old frame");
         capture.Start(new WindowIdentity("second", "test.exe", ""));
-        Check(capture.CaptureNext() && capture.Latest.Frame?.Width == 2, "restart publishes the new target frame");
+        Check(WaitUntil(() => capture.Latest.Frame?.Width == 2, 1000), "restart publishes the new target frame");
+
+        var blocked = new BlockingCapture();
+        using var switching = new SharedCapture(blocked);
+        switching.Start(new WindowIdentity("first", "test.exe", ""));
+        Check(blocked.FirstCaptureStarted.Wait(1000), "first capture enters the blocking source");
+        var stopWatch = Stopwatch.StartNew();
+        switching.Stop();
+        Check(stopWatch.ElapsedMilliseconds < 100, "stop does not wait for an in-flight capture");
+        switching.Start(new WindowIdentity("second", "test.exe", ""));
+        blocked.ReleaseFirstCapture.Set();
+        Check(blocked.SecondCaptureStarted.Wait(1000), "worker starts capture for the new target");
+        Check(switching.Latest.Frame is null, "late old-target frame is not published during target switch");
+        blocked.ReleaseSecondCapture.Set();
+        Check(WaitUntil(() => switching.Latest.Frame?.Width == 2, 1000), "new target publishes after stale capture returns");
+        Check(switching.Latest.Frame?.Width == 2, "late old-target frame is discarded");
+
+        var disposingSource = new BlockingCapture();
+        var disposing = new SharedCapture(disposingSource);
+        disposing.Start(new WindowIdentity("first", "test.exe", ""));
+        Check(disposingSource.FirstCaptureStarted.Wait(1000), "disposal test enters the blocking source");
+        var disposeTask = disposing.DisposeAsync().AsTask();
+        Check(!disposeTask.IsCompleted, "async disposal waits for the in-flight capture");
+        disposingSource.ReleaseFirstCapture.Set();
+        Check(disposeTask.Wait(1000), "async disposal completes after the capture returns");
+        Check(disposing.Latest.Frame is null, "disposal discards the in-flight frame");
         Console.WriteLine("PASS capture lifecycle");
     }
 
     private static void TestStaleCapture()
     {
-        using var capture = new SharedCapture(new FakeCapture(), TimeSpan.FromMilliseconds(50));
+        var source = new StallingCapture();
+        using var capture = new SharedCapture(source, TimeSpan.FromMilliseconds(50));
         capture.Start(new WindowIdentity("target", "test.exe", ""));
-        Check(capture.CaptureNext() && capture.Latest.Frame is not null, "publish initial frame");
+        Check(WaitUntil(() => capture.Latest.Frame is not null, 1000), "publish initial frame");
+        Check(source.SecondCaptureStarted.Wait(1000), "next capture blocks after the first frame");
         Thread.Sleep(80);
         Check(capture.Latest is { Frame: null, Reason: "截图没有更新" }, "expire the old frame when capture stalls");
         capture.Stop();
+        source.ReleaseSecondCapture.Set();
         Check(capture.Latest is { Frame: null, Reason: null }, "stopping clears the stale frame");
         Console.WriteLine("PASS stale capture invalidates its last frame");
+    }
+
+    private static bool WaitUntil(Func<bool> predicate, int milliseconds)
+    {
+        var watch = Stopwatch.StartNew();
+        while (watch.ElapsedMilliseconds < milliseconds)
+        {
+            if (predicate())
+                return true;
+            Thread.Sleep(10);
+        }
+        return predicate();
     }
 
     private static void TestWhiteLinePatrol()
@@ -638,36 +647,25 @@ internal static partial class Program
         Console.WriteLine("PASS native coastline motion tracking");
     }
 
-    private static void TestLegacyImport()
+    private static void TestLegacyFishingTemplateCompatibility()
     {
-        var root = Path.Combine(AppContext.BaseDirectory, $"migration-test-{Guid.NewGuid():N}");
+        var root = Path.Combine(AppContext.BaseDirectory, $"legacy-template-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
         var store = new PortableStore(root);
-        var path = Path.Combine(root, "param_templates.json");
         try
         {
-            File.WriteAllText(Path.Combine(root, "window_state.json"),
-                """{"inference_provider":"cpu","params":{"creature_ocr:region_x":10,"creature_ocr:region_y":20,"creature_ocr:region_width":120,"creature_ocr:region_height":40,"patrol_method":"coastline"}}""");
-            File.WriteAllText(Path.Combine(root, "creature_catalog.json"),
-                """{"version":1,"categories":[{"name":"河流","species":[{"id":"legacy-id","name":"鲑鱼"}]}]}""");
-            File.WriteAllText(path, """{"templates":[{"name":"invalid","params":null}]}""");
-            using (var session = new WorkingSession(store))
-            {
-                session.SetRegion(new(1, 2, 30, 40));
-                var settingsPath = Path.Combine(store.DataDirectory, "config", "settings.json");
-                var original = File.ReadAllText(settingsPath);
-                session.ImportLegacy(root);
-                Check(session.Region == new WindowRegion(1, 2, 30, 40) &&
-                    File.ReadAllText(settingsPath) == original, "invalid import leaves live and persisted configuration unchanged");
-                File.WriteAllText(path,
-                    """{"templates":[{"name":"legacy","params":{"conf_fish":62,"sw_bg_input":true,"sl:到位停留":750,"coast_turn_speed":4500,"coast_turn_speed_min":900,"sl:人物坐标 X":800,"sl:人物坐标 Y":500,"roi_left":352,"roi_up":210,"roi_right":-20,"roi_down":95,"det_ignore_top":15,"sl:初始下移 最小":1200,"sl:鱼丢失宽限":5,"sl:橙色 H 下限":130,"sl:孔洞占比 下限 %":65,"sl:ROI 起 x":1550}}]}""");
-                session.ImportLegacy(root);
-                Check(session.Region == new WindowRegion(10, 20, 120, 40) && session.PatrolMethod == PatrolMethod.Coastline &&
-                    session.GetInference(InferenceTask.Detection).Backend == Backend.CPU, "imported active legacy settings");
-            }
-
+            using (var initial = new WorkingSession(store)) { }
+            var fields = store.Read<JsonElement>("config/settings.json").EnumerateObject()
+                .ToDictionary(property => property.Name, property => property.Value.Clone());
+            using var savedTemplates = JsonDocument.Parse(
+                """{"templates":[{"name":"legacy","params":{"conf_fish":62,"sw_bg_input":true,"sl:到位停留":750,"coast_turn_speed":4500,"coast_turn_speed_min":900,"sl:人物坐标 X":800,"sl:人物坐标 Y":500,"roi_left":352,"roi_up":210,"roi_right":-20,"roi_down":95,"det_ignore_top":15,"sl:初始下移 最小":1200,"sl:鱼丢失宽限":5,"sl:橙色 H 下限":130,"sl:孔洞占比 下限 %":65,"sl:ROI 起 x":1550}}]}""");
+            fields["Templates"] = savedTemplates.RootElement.Clone();
+            store.Write("config/settings.json", fields);
             using var restored = new WorkingSession(store);
-            Check(restored.FishingTemplates.SequenceEqual(["海钓", "湖钓", "legacy"]), "restore imported and built-in templates");
+            Check(restored.FishingTemplates.Contains("legacy") &&
+                restored.FishingTemplates.Contains("海钓") && restored.FishingTemplates.Contains("湖钓") &&
+                restored.FishingTemplates.Contains("仅识别拉线（后台）"),
+                "restore saved legacy and built-in templates");
             var oldLine = restored.GetInference(InferenceTask.LineSegmentation);
             restored.ApplyFishingTemplate("legacy");
             Check(restored.BackgroundReel && restored.GetInference(InferenceTask.Detection).Threshold == 62 &&
@@ -683,16 +681,30 @@ internal static partial class Program
                 "legacy template can change the stamina region but cannot restore fixed settings");
             Check(fishing.GetProperty("RangeDwell").GetDouble() == 0.75 &&
                 fishing.GetProperty("Coastline").GetProperty("TurnSpeed").GetInt32() == 4500 &&
-                fishing.GetProperty("Coastline").GetProperty("MinimumTurnSpeed").GetInt32() == 900 &&
-                saved.GetProperty("Catalog").GetProperty("categories")[0].GetProperty("species")[0].GetProperty("id").GetString() == "legacy-id",
-                "retain imported catalog IDs and convert template timing");
+                fishing.GetProperty("Coastline").GetProperty("MinimumTurnSpeed").GetInt32() == 900,
+                "convert legacy template timing");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+        Console.WriteLine("PASS legacy fishing template compatibility");
+    }
 
+    private static void TestCatalogEdits()
+    {
+        var root = Path.Combine(AppContext.BaseDirectory, $"catalog-test-{Guid.NewGuid():N}");
+        var store = new PortableStore(root);
+        try
+        {
             store.Write("stats/creatures.json", new Dictionary<string, int> { ["鲑鱼"] = 4 });
+            using (var setup = new WorkingSession(store))
+                setup.SaveCatalog([new("catalog-id", "鲑鱼", "河流")]);
             using var catalogSession = new WorkingSession(store);
             var entry = catalogSession.GetCatalog().Single();
             catalogSession.SaveCatalog([entry with { Name = "大鲑鱼", Habitat = "海岸" }]);
             using var final = new WorkingSession(store);
-            Check(final.GetCatalog().Single() == new CatalogEntry("legacy-id", "大鲑鱼", "海岸") &&
+            Check(final.GetCatalog().Single() == new CatalogEntry("catalog-id", "大鲑鱼", "海岸") &&
                 final.RecognitionGroups.Count == 0 &&
                 store.Read<JsonElement>("config/settings.json").GetProperty("CreatureTotals").GetProperty("大鲑鱼").GetInt32() == 4,
                 "catalog edits retain stable ID and historical counts without adding them to the new session");
@@ -701,7 +713,7 @@ internal static partial class Program
         {
             Directory.Delete(root, recursive: true);
         }
-        Console.WriteLine("PASS atomic legacy import, template application and catalog IDs");
+        Console.WriteLine("PASS catalog edits preserve IDs and historical counts");
     }
 
     private static void TestRegionMigration()
@@ -745,7 +757,8 @@ internal static partial class Program
                     options.ReelVision.TensionRegion == new WindowRegion(400, 300, 1131, 350) &&
                     session.Region == new WindowRegion(10, 20, 30, 40), "all old crops keep the same pixels");
                 Check(session.ReadFishingTemplate("自定义")?.Options.Find.PatrolRegion == templateRegion &&
-                    session.FishingTemplates.SequenceEqual(["自定义"]), "saved preset migrates its own feet without restoring deleted built-ins");
+                    session.FishingTemplates.SequenceEqual(["自定义", "仅识别拉线（后台）"]),
+                    "upgrade adds the new built-in without restoring deleted templates from the previous version");
                 var saved = store.Read<JsonElement>(path);
                 var find = saved.GetProperty("Fishing").GetProperty("Find");
                 var template = saved.GetProperty("Templates").GetProperty("templates")[0].GetProperty("params");
@@ -856,6 +869,20 @@ internal static partial class Program
         preview.Show();
         try
         {
+            preview.UpdateLayout();
+            var caption = (FrameworkElement)preview.Template.FindName("Caption", preview);
+            var maximize = (Button)preview.Template.FindName("MaximizeButton", preview);
+            var title = FindVisual<TextBlock>(preview, item => item.Text == "实时检测预览");
+            var captionGrid = (Grid)VisualTreeHelper.GetParent(caption);
+            var captionRow = captionGrid.RowDefinitions[Grid.GetRow(caption)];
+            Check(Math.Abs(preview.CaptionHeight - 42) <= 1,
+                $"preview requests the compact caption height (configured={preview.CaptionHeight})");
+            Check(Math.Abs(captionRow.ActualHeight - 42) <= 1,
+                $"preview caption row uses the compact height (row={captionRow.ActualHeight}, definition={captionRow.Height}, index={Grid.GetRow(caption)}, element={caption.ActualHeight}, window={preview.ActualWidth}x{preview.ActualHeight})");
+            Check(title is { FontSize: 16 },
+                $"preview title uses the smaller font (actual={title?.FontSize.ToString() ?? "not found"})");
+            Check(maximize.Visibility == Visibility.Hidden && maximize.ActualWidth > 0,
+                $"preview hides the maximize button while preserving its slot (visibility={maximize.Visibility}, width={maximize.ActualWidth})");
             var canvas = (PreviewCanvas)preview.FindName("Canvas");
             var surface = (Grid)preview.FindName("PreviewSurface");
             var panel = (Border)preview.FindName("RegionPanel");
@@ -865,6 +892,8 @@ internal static partial class Program
             var markerPanel = (Border)preview.FindName("MarkerPanel");
             preview.UpdateLayout();
             var ocr = FindVisual<CheckBox>(markerPanel, item => Equals(item.Content, "OCR 识别范围"))!;
+            Check(FindVisual<CheckBox>(markerPanel, item => Equals(item.Content, "人物基准点")) is not null,
+                "the marker panel names the feet marker as the character reference point");
             var group = FindVisual<Button>(markerPanel, item => Equals(item.Content, "基准 1/6"))!;
             var box = (Border)ocr.Template.FindName("Box", ocr);
             var label = FindVisual<ContentPresenter>(ocr)!;
@@ -949,15 +978,16 @@ internal static partial class Program
         Check(text.Replace(" ", "") == "鲑鱼", $"OCR recognizes rendered label, received '{text}'");
         Console.WriteLine("PASS native Paddle OCR and catalog");
 
-        using var fish = new YoloModel(Path.Combine(assets, "fish", "fish-cpu.onnx"), useDirectMl);
-        using var line = new YoloModel(Path.Combine(assets, "baixian", "baixain.onnx"), false);
+        var models = new YoloModelCatalog(assets);
+        using var fish = new YoloModel(models.RequirePath(YoloModelKind.Fish, "fish-cpu.onnx"), useDirectMl);
+        using var line = new YoloModel(models.RequirePath(YoloModelKind.WhiteLine, null), false);
         var options = new WhiteLineOptions();
         Parallel.Invoke(() => fish.Detect(frame, 0.5f), () => line.FindWhiteLine(frame, 0.5f, options, options.OuterRadius));
-        using var replacement = new YoloModel(Path.Combine(assets, "fish", "fish-cpu.onnx"), false);
+        using var replacement = new YoloModel(models.RequirePath(YoloModelKind.Fish, "fish-cpu.onnx"), false);
         Parallel.Invoke(() => replacement.Detect(frame, 0.5f), () => line.FindWhiteLine(frame, 0.5f, options, options.OuterRadius));
         Console.WriteLine($"PASS simultaneous {(useDirectMl ? "DirectML" : "CPU")}/CPU inference and independent CPU replacement");
         var coastOptions = new CoastlineOptions();
-        using var coast = new YoloModel(Path.Combine(assets, "haiyang", "haiyang.onnx"), false);
+        using var coast = new YoloModel(models.RequirePath(YoloModelKind.Coastline, null), false);
         _ = coast.ObserveCoastline(frame, options, coastOptions);
         Console.WriteLine("PASS native coastline model");
     }
@@ -999,14 +1029,16 @@ internal static partial class Program
             var detailPane = FindVisual<Border>(window, border =>
                 AutomationProperties.GetAutomationId(border) == "ModuleDetailPane")
                 ?? throw new Exception("Module detail pane missing.");
-            Check(FindVisual<ComboBox>(detailPane, item => AutomationProperties.GetName(item) == "钓鱼模板") is { SelectedItem: "海钓" } &&
+            Check(FindVisual<ComboBox>(detailPane, item => AutomationProperties.GetName(item) == "钓鱼模板") is { SelectedItem: "仅识别拉线（后台）" } &&
                 FindVisual<TextBlock>(detailPane, item => item.Text == "运行模块") is null &&
                 FindVisual<CheckBox>(detailPane, item =>
                     AutomationProperties.GetAutomationId(item) is { } id && id.StartsWith("RunFishing", StringComparison.Ordinal)) is null &&
                 FindVisual<TextBlock>(detailPane, item =>
                     item.Text is "找鱼推理设备和模型" or "寻路推理设备和模型") is null,
                 "fishing detail keeps its template without inference summaries or step switches");
-            Check(session.FishingOptions.AutoFind, "hiding fishing detail switches does not change the configured steps");
+            Check(!session.FishingOptions.AutoPatrol && !session.FishingOptions.AutoFind &&
+                !session.FishingOptions.Cast && session.FishingOptions.Reel && session.FishingOptions.Stamina,
+                "hiding fishing detail switches preserves the only-reel default steps");
             viewModel.SelectedModule = viewModel.Recognition;
             window.UpdateLayout();
             viewModel.Navigate.Execute("Recognition");
@@ -1028,17 +1060,24 @@ internal static partial class Program
             viewModel.Navigate.Execute("Settings");
             window.UpdateLayout();
             Check(FindVisual<CheckBox>(window, item => Equals(item.Content, "后台收线左键")) is null &&
-                FindVisual<Button>(window, item => Equals(item.Content, "导入旧版数据")) is not null &&
+                FindVisual<Button>(window, item => Equals(item.Content, "导入旧版数据")) is null &&
                 FindVisual<Button>(window, item => Equals(item.CommandParameter, "Controls")) is null &&
                 FindVisual<TextBlock>(window, item => item.Text == "控件展示") is null,
-                "settings retains legacy import without the controls showcase or duplicate reel input switch");
+                "settings removes legacy import without the controls showcase or duplicate reel input switch");
+            var settingsContent = FindVisual<Grid>(window,
+                grid => AutomationProperties.GetAutomationId(grid) == "SettingsContent")
+                ?? throw new Exception("Settings content missing.");
+            Check(settingsContent.MaxWidth == 760 && settingsContent.ActualWidth > 0 &&
+                settingsContent.ActualWidth <= settingsContent.MaxWidth,
+                "settings content stays within its 760px reading width");
             var settingsData = FindVisual<Grid>(window,
                 grid => AutomationProperties.GetAutomationId(grid) == "SettingsData")
                 ?? throw new Exception("Settings data section missing.");
             var importButton = FindVisual<Button>(settingsData, item => Equals(item.Content, "导入旧版数据"));
             Check(FindVisual<TextBlock>(settingsData, item => item.Text == viewModel.DataDirectory) is not null &&
-                importButton is not null && Grid.GetRow(importButton) == 1 && Grid.GetColumn(importButton) == 2,
-                "settings aligns the data path and import action in one compact section");
+                importButton is null && settingsData.ColumnDefinitions.Count == 2 &&
+                settingsData.ColumnDefinitions[0].Width.Value == 100,
+                "settings keeps the data path in the aligned 100px label layout without import");
             viewModel.Navigate.Execute("Fishing");
             viewModel.FishingTab = 0;
             window.UpdateLayout();
@@ -1107,10 +1146,10 @@ internal static partial class Program
             Check(Math.Abs(menuRight - popupRight) <= 1,
                 "template overflow right-aligns the submenu with its button");
             menu.SetCurrentValue(MenuItem.IsSubmenuOpenProperty, false);
-            Check(Equals(templates.SelectedItem, "海钓") && session.PatrolMethod == PatrolMethod.Coastline &&
+            Check(Equals(templates.SelectedItem, "仅识别拉线（后台）") && session.PatrolMethod == PatrolMethod.Coastline &&
                 viewModel.TemplateDifferences.Count == 0 &&
-                viewModel.TemplateComparisonTitle == "参数差异（与海钓模板对比）" &&
-                FindVisual<TextBlock>(Pane("Left"), text => text.Text == "参数差异（与海钓模板对比）") is not null,
+                viewModel.TemplateComparisonTitle == "参数差异（与仅识别拉线（后台）模板对比）" &&
+                FindVisual<TextBlock>(Pane("Left"), text => text.Text == "参数差异（与仅识别拉线（后台）模板对比）") is not null,
                 "the fishing page shows the same applied default template and comparison heading");
             tabs.SetCurrentValue(Selector.SelectedIndexProperty, 1);
             window.UpdateLayout();
@@ -2042,19 +2081,23 @@ internal static partial class Program
             using (var firstRun = new WorkingSession(freshStore))
             {
                 var vm = new WorkbenchViewModel(firstRun);
-                Check(firstRun.FishingTemplates.SequenceEqual(["海钓", "湖钓"]) &&
-                    vm.SelectedFishingTemplate == "海钓" && vm.Fishing.SelectedFishingTemplate == "海钓" &&
-                    firstRun.PatrolMethod == PatrolMethod.Coastline && firstRun.FishingOptions.Coastline.DockRight == 2.3 &&
+                Check(firstRun.FishingTemplates.SequenceEqual(["海钓", "湖钓", "仅识别拉线（后台）"]) &&
+                    vm.SelectedFishingTemplate == "仅识别拉线（后台）" &&
+                    vm.Fishing.SelectedFishingTemplate == "仅识别拉线（后台）" &&
+                    !firstRun.FishingOptions.AutoPatrol && !firstRun.FishingOptions.AutoFind &&
+                    !firstRun.FishingOptions.Cast && firstRun.FishingOptions.Reel && firstRun.FishingOptions.Stamina &&
+                    firstRun.BackgroundReel && firstRun.PatrolMethod == PatrolMethod.Coastline &&
+                    firstRun.FishingOptions.Coastline.DockRight == 2.3 &&
                     firstRun.FishingOptions.ReelVision.SegmentPixels == 4 &&
-                    firstRun.GetInference(InferenceTask.Detection).Model == "best.onnx" &&
-                    vm.TemplateDifferences.Count == 0, "first launch applies and selects the sea preset on both pages");
+                    firstRun.GetInference(InferenceTask.Detection).Model == YoloModelCatalog.FishDefault &&
+                    vm.TemplateDifferences.Count == 0, "first launch applies the only-reel preset on both pages");
                 firstRun.SetRegion(new(10, 20, 120, 40));
                 firstRun.SetInference(InferenceTask.Detection, new(Backend.CPU, 53));
                 firstRun.SetInference(InferenceTask.LineSegmentation, new(Backend.DirectML, 57));
                 vm.SelectedFishingTemplate = "湖钓";
                 Check(firstRun.PatrolMethod == PatrolMethod.WhiteLine && firstRun.FishingOptions.WhiteLine.OuterRadius == 531 &&
-                    firstRun.GetInference(InferenceTask.Detection) == new InferenceOptions(Backend.CPU, 50, "best_640.onnx") &&
-                    firstRun.GetInference(InferenceTask.LineSegmentation) == new InferenceOptions(Backend.DirectML, 50, "baixain.onnx") &&
+                    firstRun.GetInference(InferenceTask.Detection) == new InferenceOptions(Backend.CPU, 50, YoloModelCatalog.LakeFishDefault) &&
+                    firstRun.GetInference(InferenceTask.LineSegmentation) == new InferenceOptions(Backend.DirectML, 50, YoloModelCatalog.WhiteLineDefault) &&
                     firstRun.Region == new WindowRegion(10, 20, 120, 40), "lake preset preserves independent devices and OCR region");
                 vm.DetectionThreshold = 58;
             }
@@ -2064,6 +2107,27 @@ internal static partial class Program
                 Check(vm.SelectedFishingTemplate == "湖钓" && vm.Fishing.SelectedFishingTemplate == "湖钓" &&
                     vm.DetectionThreshold == 58 && vm.TemplateDifferences.Count > 0,
                     "restart restores the chosen template without losing subsequent edits");
+            }
+
+            var upgradeStore = new PortableStore(Path.Combine(root, "version-one"));
+            using var versionOne = JsonDocument.Parse("""
+                {"Fish":{"Backend":0,"Threshold":53,"Model":"user-fish.onnx"},
+                 "Fishing":{"AutoFind":false,"Cast":false},
+                 "SelectedFishingTemplate":"湖钓",
+                 "Templates":{"builtinPresetVersion":1,
+                   "templates":[{"name":"海钓","params":{}},{"name":"湖钓","params":{}}]}}
+                """);
+            upgradeStore.Write("config/settings.json", versionOne.RootElement);
+            using (var upgraded = new WorkingSession(upgradeStore))
+            {
+                var saved = upgradeStore.Read<JsonElement>("config/settings.json");
+                Check(upgraded.FishingTemplates.SequenceEqual(["海钓", "湖钓", "仅识别拉线（后台）"]) &&
+                    upgraded.SelectedFishingTemplate == "湖钓" &&
+                    upgraded.GetInference(InferenceTask.Detection) ==
+                        new InferenceOptions(Backend.CPU, 53, "user-fish.onnx") &&
+                    !upgraded.FishingOptions.AutoFind && !upgraded.FishingOptions.Cast &&
+                    saved.GetProperty("Templates").GetProperty("builtinPresetVersion").GetInt32() == 2,
+                    "version-one upgrade adds the new preset without restoring settings or changing selection");
             }
 
             var store = new PortableStore(root);
@@ -2080,9 +2144,9 @@ internal static partial class Program
             using (var session = new WorkingSession(store))
             {
                 var vm = new WorkbenchViewModel(session);
-                Check(session.FishingTemplates.SequenceEqual(["旧模板", "海钓", "湖钓"]) &&
+                Check(session.FishingTemplates.SequenceEqual(["旧模板", "海钓", "湖钓", "仅识别拉线（后台）"]) &&
                     session.ReadFishingTemplate("海钓")?.Detection.Threshold == 91, "upgrade preserves a same-name user preset");
-                Check(vm.SelectedFishingTemplate == "海钓" && vm.DetectionThreshold == 53 && !vm.AutoCast,
+                Check(vm.SelectedFishingTemplate == "仅识别拉线（后台）" && vm.DetectionThreshold == 53 && !vm.AutoCast,
                     "upgrade selects a default comparison without applying it to existing settings");
                 vm.SelectedFishingTemplate = "旧模板";
                 Check(session.FishingOptions.Find.WaitSeconds == 12 && session.GetInference(InferenceTask.Detection).Threshold == 68 &&
@@ -2100,7 +2164,7 @@ internal static partial class Program
                 vm.SaveAsFishingTemplate.Execute(null);
                 Check(promptInitial == "" && vm.SelectedFishingTemplate == "新模板" &&
                     vm.TemplateDifferences.Count == 0, "save as prompts for a name and snapshots current settings");
-                session.SetInference(InferenceTask.LineSegmentation, new(Backend.DirectML, 73, "baixain.onnx"));
+                session.SetInference(InferenceTask.LineSegmentation, new(Backend.DirectML, 73, YoloModelCatalog.WhiteLineDefault));
                 Check(vm.TemplateDifferences.Any(item => item.Name == "寻路 · 推理设备"), "line route is compared independently");
                 vm.SaveFishingTemplate.Execute(null);
                 Check(vm.HasTemplateConfirmation && vm.TemplateConfirmation.Contains("保存当前参数"),
@@ -2124,22 +2188,36 @@ internal static partial class Program
                     "duplicate save-as name is reported");
             }
             using var reopened = new WorkingSession(store);
-            Check(reopened.ReadFishingTemplate("改名后")?.Line == new InferenceOptions(Backend.DirectML, 73, "baixain.onnx"),
+            Check(reopened.ReadFishingTemplate("改名后")?.Line == new InferenceOptions(Backend.DirectML, 73, YoloModelCatalog.WhiteLineDefault),
                 "overwritten template round-trips across restarts");
             var restoredVm = new WorkbenchViewModel(reopened);
             Check(restoredVm.SelectedFishingTemplate == "改名后", "the renamed selection persists");
+            string? deletePromptTemplate = null;
+            restoredVm.TemplateDeleteConfirmationPrompt = name =>
+            {
+                deletePromptTemplate = name;
+                return false;
+            };
             restoredVm.DeleteFishingTemplate.Execute(null);
-            restoredVm.CancelTemplateChange.Execute(null);
-            Check(reopened.FishingTemplates.Contains("改名后"), "declining delete preserves template");
+            Check(deletePromptTemplate == "改名后" && reopened.FishingTemplates.Contains("改名后"),
+                "canceling the delete dialog preserves the selected template");
+            restoredVm.TemplateDeleteConfirmationPrompt = name =>
+            {
+                deletePromptTemplate = name;
+                return true;
+            };
             restoredVm.DeleteFishingTemplate.Execute(null);
-            restoredVm.CommitTemplateChange.Execute(null);
-            Check(reopened.FishingTemplates.SequenceEqual(["旧模板", "海钓", "湖钓"]), "confirmed delete removes only the selected template");
-            Check(restoredVm.SelectedFishingTemplate == "海钓" && reopened.GetInference(InferenceTask.LineSegmentation).Threshold == 73,
+            Check(deletePromptTemplate == "改名后" &&
+                reopened.FishingTemplates.SequenceEqual(["旧模板", "海钓", "湖钓", "仅识别拉线（后台）"]),
+                "confirmed delete removes only the selected template");
+            Check(restoredVm.SelectedFishingTemplate == "仅识别拉线（后台）" &&
+                reopened.GetInference(InferenceTask.LineSegmentation).Threshold == 73,
                 "deleting the selected template selects a fallback and leaves current settings in place");
             reopened.DeleteFishingTemplate("湖钓");
             reopened.SetFishingOptions(reopened.FishingOptions with { AutoFind = false });
             using var afterDelete = new WorkingSession(store);
-            Check(afterDelete.FishingTemplates.SequenceEqual(["旧模板", "海钓"]) && !afterDelete.FishingOptions.AutoFind,
+            Check(afterDelete.FishingTemplates.SequenceEqual(["旧模板", "海钓", "仅识别拉线（后台）"]) &&
+                !afterDelete.FishingOptions.AutoFind,
                 "deleted built-in template stays deleted and the find switch persists");
             var document = store.Read<JsonElement>("config/settings.json");
             Check(document.GetProperty("Templates").GetProperty("templates")[0].GetProperty("params")
@@ -2156,7 +2234,7 @@ internal static partial class Program
     private static void TestRecordedFrames(string assets, string[] paths)
     {
         Check(paths.Length == 8, "recorded check expects three white-line frames followed by five red-line frames");
-        using var line = new YoloModel(Path.Combine(assets, "baixian", "baixain.onnx"), false);
+        using var line = new YoloModel(new YoloModelCatalog(assets).RequirePath(YoloModelKind.WhiteLine, null), false);
         var options = new WhiteLineOptions();
         MovementKeys[] expected = [MovementKeys.Back | MovementKeys.Left, MovementKeys.Left, MovementKeys.Back | MovementKeys.Left];
         for (var index = 0; index < expected.Length; index++)
@@ -2433,7 +2511,7 @@ internal static partial class Program
         Check(viewModel.DebugTab == 0, "the log tab is selected by default");
         viewModel.Navigate.Execute("Debug");
         var debug = FindTabs();
-        Check(debug.Items.OfType<TabItem>().Select(item => item.Header).SequenceEqual(new[] { "日志", "日志设置" }),
+        Check(debug.Items.OfType<TabItem>().Select(item => item.Header).SequenceEqual(new[] { "日志记录", "清理设置" }),
             "logs precede log settings in the page tabs");
         CheckSettled(debug, 0);
         Select(debug, 1);
@@ -2527,6 +2605,49 @@ internal static partial class Program
             LastThreadId = Environment.CurrentManagedThreadId;
             var width = target.Title == "first" ? 1 : 2;
             return new(new CapturedFrame(++sequence, width, 1, new byte[width * 4]), null);
+        }
+    }
+
+    private sealed class BlockingCapture : IWindowCapture
+    {
+        private int first = 1;
+        private long sequence;
+        public ManualResetEventSlim FirstCaptureStarted { get; } = new();
+        public ManualResetEventSlim ReleaseFirstCapture { get; } = new();
+        public ManualResetEventSlim SecondCaptureStarted { get; } = new();
+        public ManualResetEventSlim ReleaseSecondCapture { get; } = new();
+        public IReadOnlyList<WindowIdentity> ListWindows() => [];
+        public CaptureResult Capture(WindowIdentity target)
+        {
+            if (target.Title == "first" && Interlocked.Exchange(ref first, 0) == 1)
+            {
+                FirstCaptureStarted.Set();
+                ReleaseFirstCapture.Wait();
+            }
+            else if (target.Title == "second")
+            {
+                SecondCaptureStarted.Set();
+                ReleaseSecondCapture.Wait();
+            }
+            var width = target.Title == "first" ? 1 : 2;
+            return new(new CapturedFrame(Interlocked.Increment(ref sequence), width, 1, new byte[width * 4]), null);
+        }
+    }
+
+    private sealed class StallingCapture : IWindowCapture
+    {
+        private int count;
+        public ManualResetEventSlim SecondCaptureStarted { get; } = new();
+        public ManualResetEventSlim ReleaseSecondCapture { get; } = new();
+        public IReadOnlyList<WindowIdentity> ListWindows() => [];
+        public CaptureResult Capture(WindowIdentity target)
+        {
+            if (Interlocked.Increment(ref count) > 1)
+            {
+                SecondCaptureStarted.Set();
+                ReleaseSecondCapture.Wait();
+            }
+            return new(new CapturedFrame(count, 1, 1, new byte[4]), null);
         }
     }
 }

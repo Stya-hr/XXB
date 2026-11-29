@@ -1,6 +1,7 @@
 using System.IO;
 using OpenCvSharp;
 using XXB.Core.Abstractions;
+using XXB.Windows.Capture;
 using XXB.Windows.Inference;
 
 namespace XXB.Windows.Ocr;
@@ -32,7 +33,7 @@ public sealed class PaddleTextRecognizer : IDisposable
             throw new ArgumentOutOfRangeException(nameof(maxDetectionDimension));
 
         var (x, y, width, height) = area.Normalize();
-        using var bgra = Mat.FromPixelData(frame.Height, frame.Width, MatType.CV_8UC4, frame.Bgra.ToArray());
+        using var bgra = CapturedFrameMat.Create(frame);
         using var normalized = new Mat();
         Cv2.Resize(bgra, normalized, new Size(WindowRegion.ReferenceWidth, WindowRegion.ReferenceHeight));
         using var region = new Mat(normalized, new Rect(x, y, width, height));

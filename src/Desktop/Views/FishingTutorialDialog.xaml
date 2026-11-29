@@ -1,0 +1,36 @@
+<controls:WorkbenchWindow x:Class="XXB.Desktop.Views.FishingTutorialDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:XXB.Desktop.Controls"
+        Title="钓鱼模块使用教程" Width="520" Height="360" MinWidth="520" MinHeight="360"
+        CaptionHeight="38" CaptionTitleFontSize="14"
+        ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Style="{StaticResource WorkbenchWindowStyle}">
+    <controls:WorkbenchWindow.Resources>
+        <Style TargetType="ScrollBar" BasedOn="{StaticResource PageScrollBar}" />
+    </controls:WorkbenchWindow.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+            <StackPanel Margin="18,0,18,18">
+                <TextBlock TextWrapping="Wrap" Margin="0,0,0,8"
+                           AutomationProperties.Name="①湖钓：需要用地面贴图在湖边画上白线，围成一个圈即可循环自动钓鱼。">
+                    <Run Text="①湖钓：" FontWeight="Bold" /><Run Text="需要用地面贴图在湖边画上白线，围成一个圈即可循环自动钓鱼。" />
+                </TextBlock>
+                <TextBlock TextWrapping="Wrap" Margin="0,0,0,8"
+                           AutomationProperties.Name="②海钓：走到海边启动钓鱼模块即可沿着海岸线自动寻路找鱼钓鱼，需要地图全开才可实现循环。">
+                    <Run Text="②海钓：" FontWeight="Bold" /><Run Text="走到海边启动钓鱼模块即可沿着海岸线自动寻路找鱼钓鱼，需要地图全开才可实现循环。" />
+                </TextBlock>
+                <TextBlock TextWrapping="Wrap" Margin="0,0,0,8"
+                           AutomationProperties.Name="③体力：需要先配置好食物，0体力时自动补充。">
+                    <Run Text="③体力：" FontWeight="Bold" /><Run Text="需要先配置好食物，0体力时自动补充。" />
+                </TextBlock>
+                <TextBlock TextWrapping="Wrap"
+                           AutomationProperties.Name="④拉线：自动识别咬钩标志并拉线；支持海钓红线自动拉线；支持后台拉线。">
+                    <Run Text="④拉线：" FontWeight="Bold" /><Run Text="自动识别咬钩标志并拉线；支持海钓红线自动拉线；支持后台拉线。" />
+                </TextBlock>
+            </StackPanel>
+            <Image Source="/XXB;component/Assets/FishingTutorial.png" Height="286" Margin="18" Stretch="Uniform"
+                   AutomationProperties.Name="老实钓鱼，很枯燥吧？" />
+        </StackPanel>
+    </ScrollViewer>
+</controls:WorkbenchWindow>

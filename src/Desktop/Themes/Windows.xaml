@@ -65,10 +65,11 @@
                                                      CornerRadius="{StaticResource WindowRadius}">
                             <Grid>
                                 <Grid.RowDefinitions>
-                                    <RowDefinition Height="50" />
+                                    <RowDefinition Height="Auto" />
                                     <RowDefinition Height="*" />
                                 </Grid.RowDefinitions>
-                                <Border x:Name="Caption" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
+                                <Border x:Name="Caption" Height="{TemplateBinding CaptionHeight}"
+                                        BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
                                     <DockPanel Margin="16,0,9,0">
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                             <Button x:Name="MinimizeButton" Content="&#xE921;" Style="{StaticResource CaptionButton}"
@@ -113,7 +114,8 @@
                                             <Image x:Name="CaptionIcon" Source="{TemplateBinding Icon}" Width="24" Height="24"
                                                    Margin="0,0,8,0" />
                                             <TextBlock Text="{TemplateBinding Title}" TextTrimming="CharacterEllipsis"
-                                                       FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                       FontSize="{TemplateBinding CaptionTitleFontSize}" FontWeight="SemiBold"
+                                                       VerticalAlignment="Center" />
                                         </DockPanel>
                                     </DockPanel>
                                 </Border>
@@ -136,6 +138,16 @@
                         <Trigger Property="ResizeMode" Value="NoResize">
                             <Setter TargetName="MaximizeButton" Property="Visibility" Value="Collapsed" />
                         </Trigger>
+                        <Trigger Property="ShowMaximizeButton" Value="False">
+                            <Setter TargetName="MaximizeButton" Property="Visibility" Value="Hidden" />
+                        </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="ShowMaximizeButton" Value="False" />
+                                <Condition Property="CaptionActions" Value="{x:Null}" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="MaximizeButton" Property="Visibility" Value="Collapsed" />
+                        </MultiTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>

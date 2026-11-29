@@ -73,26 +73,35 @@ public sealed class PortableStore(string root)
     public void AppendLog(string message) =>
         File.AppendAllText(PreparePath($"logs/{DateTime.Today:yyyy-MM-dd}.log"), message + Environment.NewLine);
 
-    public int CleanupLogs(int retentionDays, DateTime? now = null)
+    public (int Removed, IReadOnlyList<string> Failures) CleanupLogs(int retentionDays, DateTime? now = null)
     {
-        if (retentionDays < 1)
+        if (retentionDays < 0)
             throw new ArgumentOutOfRangeException(nameof(retentionDays));
 
-        if (!Directory.Exists(LogDirectory))
-            return 0;
+        string[] paths;
+        try { paths = Directory.GetFiles(LogDirectory, "*.log", SearchOption.TopDirectoryOnly); }
+        catch (DirectoryNotFoundException) { return (0, []); }
 
-        var cutoff = (now ?? DateTime.Now).AddDays(-retentionDays);
+        var cutoff = retentionDays > 0 ? (now ?? DateTime.Now).AddDays(-retentionDays) : DateTime.MinValue;
         var removed = 0;
-        foreach (var path in Directory.EnumerateFiles(LogDirectory, "*.log", SearchOption.TopDirectoryOnly))
+        List<string> failures = [];
+        foreach (var path in paths)
         {
-            if (File.GetLastWriteTime(path) >= cutoff)
-                continue;
+            try
+            {
+                if (retentionDays > 0 && File.GetLastWriteTime(path) >= cutoff)
+                    continue;
 
-            File.Delete(path);
-            removed++;
+                File.Delete(path);
+                removed++;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                failures.Add(Path.GetFileName(path));
+            }
         }
 
-        return removed;
+        return (removed, failures);
     }
 
     public string EnsureLogDirectory()

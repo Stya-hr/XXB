@@ -12,8 +12,38 @@ public class WorkbenchWindow : Window
     public const double TitleHeight = 50;
     public const double ShadowInset = 20;
 
+    public static readonly DependencyProperty CaptionHeightProperty = DependencyProperty.Register(
+        nameof(CaptionHeight), typeof(double), typeof(WorkbenchWindow),
+        new FrameworkPropertyMetadata(TitleHeight, FrameworkPropertyMetadataOptions.AffectsMeasure, OnCaptionHeightChanged));
+
+    public static readonly DependencyProperty CaptionTitleFontSizeProperty = DependencyProperty.Register(
+        nameof(CaptionTitleFontSize), typeof(double), typeof(WorkbenchWindow),
+        new FrameworkPropertyMetadata(18d));
+
+    public static readonly DependencyProperty ShowMaximizeButtonProperty = DependencyProperty.Register(
+        nameof(ShowMaximizeButton), typeof(bool), typeof(WorkbenchWindow),
+        new FrameworkPropertyMetadata(true));
+
     public static readonly DependencyProperty CaptionActionsProperty = DependencyProperty.Register(
         nameof(CaptionActions), typeof(object), typeof(WorkbenchWindow));
+
+    public double CaptionHeight
+    {
+        get => (double)GetValue(CaptionHeightProperty);
+        set => SetValue(CaptionHeightProperty, value);
+    }
+
+    public double CaptionTitleFontSize
+    {
+        get => (double)GetValue(CaptionTitleFontSizeProperty);
+        set => SetValue(CaptionTitleFontSizeProperty, value);
+    }
+
+    public bool ShowMaximizeButton
+    {
+        get => (bool)GetValue(ShowMaximizeButtonProperty);
+        set => SetValue(ShowMaximizeButtonProperty, value);
+    }
 
     public object? CaptionActions
     {
@@ -38,6 +68,12 @@ public class WorkbenchWindow : Window
         CommandBindings.Add(new CommandBinding(SystemCommands.CloseWindowCommand, (_, _) => SystemCommands.CloseWindow(this)));
     }
 
+    private static void OnCaptionHeightChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
+    {
+        if (sender is WorkbenchWindow window)
+            window.UpdateChrome();
+    }
+
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
@@ -55,7 +91,7 @@ public class WorkbenchWindow : Window
         const double resizeWidth = 5;
         bool maximized = WindowState == WindowState.Maximized;
         chrome.ResizeBorderThickness = new Thickness(maximized ? 0 : ShadowInset + resizeWidth);
-        chrome.CaptionHeight = maximized ? TitleHeight : TitleHeight - resizeWidth;
+        chrome.CaptionHeight = maximized ? CaptionHeight : Math.Max(0, CaptionHeight - resizeWidth);
     }
 
     private nint ApplyWindowSizeLimits(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)

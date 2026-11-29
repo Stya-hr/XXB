@@ -1,13 +1,15 @@
+using System.IO;
 using XXB.Core.Abstractions;
 using XXB.Core.CreatureOcr;
 using XXB.Core.Fishing;
 using XXB.Desktop.Themes;
+using XXB.Windows.Inference;
 
 namespace XXB.Desktop.Session;
 
 internal enum ModuleId { Fishing, Recognition }
 internal enum InferenceTask { Detection, LineSegmentation }
-internal enum Backend { CPU, DirectML }
+internal enum Backend { CPU = 0, DirectML = 1, CUDA = 2, TensorRT = 3 }
 internal enum LogLevel { Normal, Warning, Error }
 
 internal sealed record WindowTarget(string Id, string Name);
@@ -37,6 +39,7 @@ internal interface IWorkbenchSession
     bool PreviewVisible { get; }
     bool CalibrationRunning => false;
     bool SupportsCalibration => false;
+    YoloModelCatalog ModelCatalog => YoloModelCatalog.Application;
     bool CanApplyCalibration => false;
     string CalibrationStatus => "";
     void SetCalibration(bool enabled) { }
@@ -49,7 +52,7 @@ internal interface IWorkbenchSession
     string DataDirectory => "data";
     string LogDirectory => "data/logs";
     bool LogCleanupEnabled => true;
-    int LogRetentionDays => 3;
+    int LogRetentionDays => 0;
     void SetLogCleanupEnabled(bool enabled) { }
     void SetLogRetentionDays(int days) { }
     void OpenLogDirectory() { }
@@ -69,7 +72,6 @@ internal interface IWorkbenchSession
     string? ApplyRegion(RecognitionRegion kind, WindowRegion region);
     bool IsRegionFrameCurrent(CapturedFrame frame) => true;
     void RefreshTargets() { }
-    void ImportLegacy(string directory) { }
     bool HasCatalogEditor => false;
     IReadOnlyList<CatalogEntry> GetCatalog() => [];
     void SaveCatalog(IReadOnlyList<CatalogEntry> entries) { }
@@ -90,4 +92,18 @@ internal interface IWorkbenchSession
     void SetRunAsAdministrator(bool enabled) { }
     void SetPreview(bool enabled);
     void StopAll();
+}
+
+internal static class WorkbenchInference
+{
+    internal static (string Path, OnnxBackend Backend, string CacheDirectory) ResolveYolo(
+        this IWorkbenchSession session, YoloModelKind kind, string model, Backend backend) =>
+        (session.ModelCatalog.RequirePath(kind, model), backend switch
+        {
+            Backend.CPU => OnnxBackend.CPU,
+            Backend.DirectML => OnnxBackend.DirectML,
+            Backend.CUDA => OnnxBackend.CUDA,
+            Backend.TensorRT => OnnxBackend.TensorRT,
+            _ => throw new ArgumentOutOfRangeException(nameof(backend))
+        }, Path.Combine(session.DataDirectory, "cache", "tensorrt"));
 }

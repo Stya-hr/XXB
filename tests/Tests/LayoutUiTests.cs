@@ -4,11 +4,15 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using XXB.Core.Fishing;
 using XXB.Desktop;
 using XXB.Desktop.Controls;
 using XXB.Desktop.Session;
 using XXB.Desktop.ViewModels;
+using XXB.Desktop.Views;
 using XXB.Windows.Storage;
 
 internal static partial class Program
@@ -40,6 +44,10 @@ internal static partial class Program
                 Math.Abs(clip.Rect.Width - surface.ActualWidth) <= 1 &&
                 Math.Abs(clip.Rect.Height - surface.ActualHeight) <= 1,
                 "main window clips its content to the rounded surface");
+            Check(window.CaptionActions is null &&
+                window.Template.FindName("MaximizeButton", window) is Button { Visibility: Visibility.Collapsed, ActualWidth: 0 } &&
+                window.Template.FindName("MinimizeButton", window) is Button { IsVisible: true },
+                "the main title bar has no GitHub or maximize slot and still shows minimize");
 
             var pageScroll = (ScrollViewer)window.FindName("PageScroll");
             Check(Math.Abs(window.ActualWidth - window.MinWidth) <= 1,
@@ -63,6 +71,40 @@ internal static partial class Program
                     $"{page} keeps visible labels and controls inside the viewport" +
                     (overflow.Length == 0 ? "" : $": {string.Join(", ", overflow.Select(item => item.Element.GetType().Name))}"));
             }
+
+            var titlePositions = new List<Point>();
+            var titleRowHeight = (double)app.FindResource("ControlHeight");
+            foreach (var (page, title) in new[]
+            {
+                ("Run", "运行"),
+                ("Debug", "日志"),
+                ("Fishing", "钓鱼"),
+                ("Recognition", "获取统计"),
+                ("Settings", "设置")
+            })
+            {
+                viewModel.Navigate.Execute(page);
+                window.UpdateLayout();
+                var pageContent = FindVisual<ContentControl>(window,
+                    control => ReferenceEquals(control.Content, viewModel) && control.IsVisible)
+                    ?? throw new InvalidOperationException($"{page} page content was not rendered.");
+                var titleBlock = FindVisual<TextBlock>(pageContent,
+                    text => text.Text == title && text.Style == app.FindResource("PageTitle"))
+                    ?? throw new InvalidOperationException($"The {page} page title was not rendered.");
+                var titleRow = page == "Run"
+                    ? VisualTreeHelper.GetParent(titleBlock) as FrameworkElement
+                    : titleBlock;
+                Check(titleRow is not null &&
+                    Math.Abs(titleRow.ActualHeight - titleRowHeight) <= 1 &&
+                    Math.Abs(titleRow.Margin.Bottom - 16) <= 0.1,
+                    $"{page} uses the shared title row height and bottom spacing");
+                titlePositions.Add(titleBlock.TranslatePoint(new Point(), pageScroll));
+            }
+            var firstTitlePosition = titlePositions[0];
+            Check(titlePositions.All(position =>
+                    Math.Abs(position.X - firstTitlePosition.X) <= 1 &&
+                    Math.Abs(position.Y - firstTitlePosition.Y) <= 1),
+                "all main page titles share the same viewport position");
 
             CheckHorizontalFit("Recognition");
             var recognitionContent = FindVisual<ContentControl>(window,
@@ -97,11 +139,31 @@ internal static partial class Program
                 control => ReferenceEquals(control.Content, viewModel) && control.IsVisible)!;
             var path = FindVisual<TextBlock>(settingsContent, text => text.Text == viewModel.DataDirectory);
             Check(path is { TextWrapping: TextWrapping.Wrap } &&
-                FindVisual<Button>(settingsContent, button => Equals(button.Content, "导入旧版数据")) is not null &&
+                FindVisual<Button>(settingsContent, button => Equals(button.Content, "导入旧版数据")) is null &&
                 FindVisual<ToggleSwitch>(settingsContent, control => Equals(control.Content, "管理员启动")) is not null &&
                 FindVisual<Button>(settingsContent, button => AutomationProperties.GetAutomationId(button) == "OpenControls") is null &&
                 FindVisual<TextBlock>(settingsContent, text => text.Text == "控件展示") is null,
-                "settings retains its data and startup controls without the controls showcase");
+                "settings keeps data and startup controls without import or the controls showcase");
+            var settingsGrid = FindVisual<Grid>(settingsContent,
+                grid => AutomationProperties.GetAutomationId(grid) == "SettingsContent");
+            Check(settingsGrid is { MaxWidth: 760 } && settingsGrid.ActualWidth <= settingsGrid.MaxWidth,
+                "settings content is limited to a readable width");
+            var aboutRow = FindVisual<Grid>(settingsContent,
+                grid => AutomationProperties.GetAutomationId(grid) == "SettingsAbout")
+                ?? throw new InvalidOperationException("The settings About row was not rendered.");
+            var aboutTitle = FindVisual<TextBlock>(aboutRow, text => text.Text == "关于");
+            var aboutContent = FindVisual<StackPanel>(aboutRow, panel => Grid.GetColumn(panel) == 1);
+            var githubRepository = FindVisual<Button>(aboutRow,
+                button => AutomationProperties.GetAutomationId(button) == "GitHubRepositoryButton");
+            Check(githubRepository is { IsVisible: true, IsEnabled: false, ToolTip: "GitHub 仓库地址待设置" },
+                "the unconfigured GitHub repository button is visible in Settings About");
+            Check(aboutRow is { ColumnDefinitions.Count: 2 } &&
+                aboutRow.ColumnDefinitions[0].Width.Value == 100 &&
+                aboutTitle is not null && Grid.GetColumn(aboutTitle) == 0 &&
+                aboutContent is not null &&
+                FindVisual<TextBlock>(settingsContent,
+                    text => text.Text is "01" or "02" or "03") is null,
+                "settings About uses the same unnumbered section row layout");
             var licenseButton = FindVisual<Button>(settingsContent, button => Equals(button.Content, "查看许可证"));
             var projectNotice = FindVisual<TextBlock>(settingsContent, text => text.Text.Contains("GPL-3.0-only"));
             var licensePathNotice = FindVisual<TextBlock>(settingsContent, text => text.Text.Contains("LICENSE.txt"));
@@ -109,6 +171,26 @@ internal static partial class Program
             Check(licenseButton is null && licensePathNotice is not null &&
                 projectNotice is not null && projectNotice.Text.Contains("免费提供") && fanNotice is not null,
                 "settings shows the free, unofficial project license and packaged license path without a button");
+
+            viewModel.Navigate.Execute("Debug");
+            window.UpdateLayout();
+            var debugContent = FindVisual<Grid>(window,
+                grid => AutomationProperties.GetAutomationId(grid) == "DebugContent")
+                ?? throw new InvalidOperationException("Debug content was not rendered.");
+            var debugTabs = FindVisual<TabControl>(debugContent, tabs => tabs.Items.Count == 2)
+                ?? throw new InvalidOperationException("Debug tabs were not rendered.");
+            debugTabs.SetCurrentValue(Selector.SelectedIndexProperty, 1);
+            window.UpdateLayout();
+            var cleanupSettings = FindVisual<Grid>(debugContent,
+                grid => AutomationProperties.GetAutomationId(grid) == "LogCleanupSettings");
+            var manualSettings = FindVisual<Grid>(debugContent,
+                grid => AutomationProperties.GetAutomationId(grid) == "LogManualSettings");
+            Check(debugContent.MaxWidth == 760 && debugContent.ActualWidth <= debugContent.MaxWidth &&
+                cleanupSettings is { ColumnDefinitions.Count: 2 } &&
+                cleanupSettings.ColumnDefinitions[0].Width.Value == 100 &&
+                manualSettings is { ColumnDefinitions.Count: 2 } &&
+                manualSettings.ColumnDefinitions[0].Width.Value == 100,
+                "log cleanup uses the settings page's bounded two-column section layout");
 
             CheckHorizontalFit("Fishing");
             const string renamedTemplate = "改名后的模板";
@@ -132,6 +214,108 @@ internal static partial class Program
             var runTemplateSelector = FindVisual<ComboBox>(window, box => AutomationProperties.GetName(box) == "钓鱼模板");
             Check(Equals(runTemplateSelector?.SelectedItem, renamedTemplate),
                 "the Run page reflects the renamed template");
+            var moduleDetail = FindVisual<Border>(window,
+                border => AutomationProperties.GetAutomationId(border) == "ModuleDetailPane")
+                ?? throw new InvalidOperationException("The run module detail pane was not rendered.");
+            var tutorialButton = FindVisual<Button>(window,
+                button => AutomationProperties.GetName(button) == "钓鱼模块使用教程")
+                ?? throw new InvalidOperationException("The fishing tutorial button was not rendered.");
+            var dpi = VisualTreeHelper.GetDpi(tutorialButton);
+            var pixel = 1 / Math.Min(dpi.DpiScaleX, dpi.DpiScaleY);
+            Check(tutorialButton is { IsVisible: true, Width: 24, Height: 24 } &&
+                ReferenceEquals(tutorialButton.Command, viewModel.OpenFishingTutorial) &&
+                Math.Abs(tutorialButton.ActualWidth - 24) <= pixel &&
+                Math.Abs(tutorialButton.ActualHeight - 24) <= pixel &&
+                Math.Abs(tutorialButton.ActualWidth - tutorialButton.ActualHeight) <= pixel,
+                $"the fishing module title exposes a 24-by-24 tutorial button (actual {tutorialButton.RenderSize})");
+            var lineColor = ((SolidColorBrush)tutorialButton.FindResource("Line")).Color;
+            var mutedColor = ((SolidColorBrush)tutorialButton.FindResource("Muted")).Color;
+            var fillColor = tutorialButton.IsMouseOver
+                ? ((SolidColorBrush)tutorialButton.FindResource("Rail")).Color
+                : Colors.Transparent;
+            Check(tutorialButton.BorderBrush is SolidColorBrush outline && outline.Color == lineColor &&
+                tutorialButton.Foreground is SolidColorBrush glyph && glyph.Color == mutedColor &&
+                tutorialButton.Background is SolidColorBrush fill && fill.Color == fillColor &&
+                tutorialButton.BorderThickness == new Thickness(1) && tutorialButton.FontSize == 13,
+                "the tutorial button uses a muted symbol, thin neutral outline, and quiet fill");
+            var fishingDetailTop = moduleDetail.TranslatePoint(new Point(), window).Y;
+            viewModel.SelectedModule = viewModel.Recognition;
+            window.UpdateLayout();
+            Check(tutorialButton.Visibility == Visibility.Collapsed,
+                "the tutorial help button is hidden for the recognition module");
+            Check(Math.Abs(moduleDetail.TranslatePoint(new Point(), window).Y - fishingDetailTop) <= pixel,
+                "the module detail stays in place when the tutorial button is hidden");
+            var runtimeLabel = FindVisual<TextBlock>(moduleDetail, text => text.Text == "运行时间");
+            var detailRuntimeValue = FindVisual<TextBlock>(moduleDetail, text =>
+                text.GetBindingExpression(TextBlock.TextProperty)?.ParentBinding.Path.Path ==
+                nameof(ModuleRow.RecognitionRuntime));
+            var totalLabel = FindVisual<TextBlock>(moduleDetail, text => text.Text == "统计总数");
+            var detailTotalValue = FindVisual<TextBlock>(moduleDetail, text =>
+                text.GetBindingExpression(TextBlock.TextProperty)?.ParentBinding.Path.Path ==
+                nameof(ModuleRow.RecognitionTotalCount));
+            viewModel.SelectedModule = viewModel.Fishing;
+            window.UpdateLayout();
+            var tutorial = new FishingTutorialDialog { Owner = window };
+            try
+            {
+                tutorial.Show();
+                tutorial.UpdateLayout();
+                var tutorialScrollViewer = (ScrollViewer)tutorial.Content;
+                var tutorialContent = tutorialScrollViewer.Content as StackPanel;
+                var tutorialImage = FindVisual<Image>(tutorial,
+                    image => AutomationProperties.GetName(image) == "老实钓鱼，很枯燥吧？")
+                    ?? throw new InvalidOperationException("The fishing tutorial image was not rendered.");
+                var tutorialScrollBar = FindVisual<ScrollBar>(tutorial,
+                    bar => bar.Orientation == Orientation.Vertical)
+                    ?? throw new InvalidOperationException("The fishing tutorial scroll bar was not rendered.");
+                Check(tutorial.Title == "钓鱼模块使用教程" && tutorial.ResizeMode == ResizeMode.NoResize &&
+                    tutorial.Width == 520 && tutorial.Height == 360 &&
+                    tutorialImage.Source is BitmapSource { PixelWidth: 2048, PixelHeight: 1152 } &&
+                    tutorialContent is { Children.Count: 2 } &&
+                    tutorialContent.Children[0] is StackPanel &&
+                    ReferenceEquals(tutorialContent.Children[1], tutorialImage) &&
+                    tutorialScrollViewer.VerticalScrollBarVisibility == ScrollBarVisibility.Auto &&
+                    tutorialScrollViewer.HorizontalScrollBarVisibility == ScrollBarVisibility.Disabled &&
+                    tutorialScrollViewer.ScrollableHeight > 0 &&
+                    tutorialScrollBar.Style?.BasedOn == tutorial.FindResource("PageScrollBar") &&
+                    tutorialScrollBar.Width == 12,
+                    "the fishing tutorial dialog keeps its size and uses the shared styled vertical scroll bar");
+                var tutorialCaption = (Border)tutorial.Template.FindName("Caption", tutorial);
+                var tutorialTitle = FindVisual<TextBlock>(tutorialCaption, text => text.Text == tutorial.Title);
+                Check(Math.Abs(tutorialCaption.ActualHeight - 38) <= pixel && tutorialTitle is { FontSize: 14 },
+                    "the fishing tutorial dialog renders a compact title bar");
+                Check(tutorialImage.Stretch == Stretch.Uniform && tutorialImage.ActualWidth > 0 &&
+                    Math.Abs(tutorialImage.ActualWidth * 9 / 16 - tutorialImage.ActualHeight) <= pixel,
+                    "the fishing tutorial image is displayed at its original aspect ratio");
+                var tutorialDetails = new[]
+                {
+                    (Name: "①湖钓：需要用地面贴图在湖边画上白线，围成一个圈即可循环自动钓鱼。", Heading: "①湖钓："),
+                    (Name: "②海钓：走到海边启动钓鱼模块即可沿着海岸线自动寻路找鱼钓鱼，需要地图全开才可实现循环。", Heading: "②海钓："),
+                    (Name: "③体力：需要先配置好食物，0体力时自动补充。", Heading: "③体力："),
+                    (Name: "④拉线：自动识别咬钩标志并拉线；支持海钓红线自动拉线；支持后台拉线。", Heading: "④拉线：")
+                };
+                Check(tutorialDetails.All(detail =>
+                {
+                    var detailBlock = FindVisual<TextBlock>(tutorial,
+                        text => AutomationProperties.GetName(text) == detail.Name);
+                    return detailBlock?.Inlines.FirstInline is Run heading &&
+                        heading.Text == detail.Heading && heading.FontWeight == FontWeights.Bold;
+                }), "the fishing tutorial dialog bolds the four detail headings");
+            }
+            finally
+            {
+                tutorial.Close();
+            }
+            var fishingTemplateLabel = FindVisual<TextBlock>(moduleDetail, text => text.Text == "钓鱼模板");
+            var fishingStepsLabel = FindVisual<TextBlock>(moduleDetail, text => text.Text == "已开启步骤");
+            var enabledSteps = FindVisual<TextBlock>(moduleDetail,
+                text => AutomationProperties.GetAutomationId(text) == "FishingEnabledStepsValue")
+                ?? throw new InvalidOperationException("The enabled fishing steps text was not rendered.");
+            Check(fishingTemplateLabel?.Margin.Bottom == runtimeLabel?.Margin.Bottom &&
+                runTemplateSelector?.Margin.Bottom == detailRuntimeValue?.Margin.Bottom &&
+                fishingStepsLabel?.Margin.Bottom == totalLabel?.Margin.Bottom &&
+                enabledSteps.Margin.Bottom == detailTotalValue?.Margin.Bottom,
+                "fishing and statistics module details use matching field spacing");
             using (var reopened = new WorkingSession(store))
             {
                 Check(reopened.SelectedFishingTemplate == renamedTemplate &&
@@ -139,6 +323,33 @@ internal static partial class Program
                     reopened.CurrentFishingPreset.Detection.Threshold == savedThreshold,
                     "the renamed template and applied settings persist across restarts");
             }
+            session.SetFishingOptions(session.FishingOptions with
+            {
+                AutoPatrol = true,
+                PatrolMethod = PatrolMethod.WhiteLine,
+                AutoFind = true,
+                Cast = false,
+                Reel = true,
+                Stamina = true
+            });
+            session.SaveFishingTemplate("运行页步骤测试", false);
+            window.UpdateLayout();
+            Check(Equals(runTemplateSelector?.SelectedItem, "运行页步骤测试") &&
+                enabledSteps.Text == "白线巡线 - 找鱼 - 收线 - 体力检测" &&
+                FindVisual<ToggleSwitch>(moduleDetail, _ => true) is null,
+                "the Run detail shows enabled steps as text after selecting a template, without step switches");
+            session.SetFishingOptions(session.FishingOptions with
+            {
+                AutoPatrol = false,
+                AutoFind = false,
+                Cast = false,
+                Reel = false,
+                Stamina = false
+            });
+            session.SaveFishingTemplate("运行页全部关闭", false);
+            window.UpdateLayout();
+            Check(enabledSteps.Text == "无",
+                "the Run detail reports no enabled steps for a template with every step disabled");
             viewModel.Navigate.Execute("Fishing");
             window.UpdateLayout();
             var fishingTabs = FindVisual<TabControl>(window, tabs => tabs.Items.Count == 6)

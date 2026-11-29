@@ -40,7 +40,7 @@ internal static partial class Program
 
             var templatesWithoutNewCatch = Path.Combine(root, "templates-without-new-catch");
             Directory.CreateDirectory(templatesWithoutNewCatch);
-            foreach (var file in new[] { "bite_icon.png", "fishing_tool.png" })
+            foreach (var file in new[] { "bite_icon.png" })
                 File.Copy(Path.Combine(builtIn, file), Path.Combine(templatesWithoutNewCatch, file));
             var templatesOptionalForNewCatch = false;
             try
@@ -52,7 +52,8 @@ internal static partial class Program
             catch (FileNotFoundException error) when (error.FileName?.Contains("new_fish_", StringComparison.Ordinal) == true)
             {
             }
-            Check(templatesOptionalForNewCatch, "new-catch recognition no longer requires image templates");
+            Check(templatesOptionalForNewCatch,
+                "tool OCR no longer requires a tool image template, and new-catch recognition requires none");
 
             var region = new WindowRegion(270, 190, 300, 220);
             var bounds = FishingImageSearch.SearchBounds(region, 1600, 1000);
@@ -72,6 +73,10 @@ internal static partial class Program
             };
             using var vision = new FishingVision(builtIn, runtimeOptions, dataDirectory: data,
                 ocrDirectory: Path.Combine(AppContext.BaseDirectory, "assets", "ocr"));
+
+            TestFishingToolTabOcr(vision);
+            TestStaminaVision();
+            TestNewCatchStopsRedLine(vision);
 
             foreach (var scale in new[] { .75, 1.35, 1.5 })
             {
@@ -106,6 +111,81 @@ internal static partial class Program
             if (Directory.Exists(root))
                 Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static void TestFishingToolTabOcr(FishingVision vision)
+    {
+        var screenshotPath = Path.Combine(AppContext.BaseDirectory, "TestAssets", "fishing-tool-tab.png");
+        var screenshot = ReadCapture(screenshotPath, 10);
+        var detected = vision.Observe(screenshot, FishingStage.Reel, null, null);
+        Check(detected.Tool, "OCR recognizes the Tab fishing-tool label in the supplied screenshot");
+
+        var withoutLabel = CreateTextCapture("无提示", 11);
+        var missed = vision.Observe(withoutLabel, FishingStage.Reel, null, null);
+        Check(!missed.Tool, "tool OCR ignores a frame without the Tab label");
+    }
+
+    private static CapturedFrame ReadCapture(string path, long sequence)
+    {
+        using var source = Cv2.ImDecode(File.ReadAllBytes(path), ImreadModes.Color);
+        Check(!source.Empty(), $"load screenshot fixture '{path}'");
+        using var bgra = new Mat();
+        Cv2.CvtColor(source, bgra, ColorConversionCodes.BGR2BGRA);
+        var pixels = new byte[bgra.Width * bgra.Height * 4];
+        Marshal.Copy(bgra.Data, pixels, 0, pixels.Length);
+        return new(sequence, bgra.Width, bgra.Height, pixels);
+    }
+
+    private static void TestStaminaVision()
+    {
+        var options = new StaminaVisionOptions();
+        using var image = new Mat(WindowRegion.ReferenceHeight, WindowRegion.ReferenceWidth,
+            MatType.CV_8UC4, new Scalar(0, 0, 0, 255));
+        var region = options.Region.Normalize();
+        Cv2.Ellipse(image,
+            new OpenCvSharp.Point(region.X + region.Width / 2, region.Y + region.Height / 2),
+            new OpenCvSharp.Size(8, 12), 0, 0, 360, new Scalar(0, 165, 255, 255), 4);
+        var pixels = new byte[image.Width * image.Height * 4];
+        Marshal.Copy(image.Data, pixels, 0, pixels.Length);
+        var warningFrame = new CapturedFrame(1, image.Width, image.Height, pixels);
+        Check(FishingVision.DetectStamina(warningFrame, options),
+            "the independent stamina detector recognizes the warning marker");
+
+        var emptyFrame = new CapturedFrame(2, image.Width, image.Height, new byte[pixels.Length]);
+        Check(!FishingVision.DetectStamina(emptyFrame, options),
+            "the independent stamina detector ignores a blank frame");
+    }
+
+    private static void TestNewCatchStopsRedLine(FishingVision vision)
+    {
+        var plainFrame = WithRedLine(CreateTextCapture("无提示", 20), 20);
+        var catchFrame = WithRedLine(CreateTextCapture("到达", 21), 21);
+        var afterCatchFrame = WithRedLine(CreateTextCapture("无提示", 22), 22);
+        var plain = vision.Observe(plainFrame, FishingStage.Reel, null, null);
+        var caught = vision.Observe(catchFrame, FishingStage.Reel, null, null);
+        var afterCatch = vision.Observe(afterCatchFrame, FishingStage.Reel, null, null);
+        Check(plain.RedLine && !plain.NewCatch,
+            "red-line detection remains active before the catch cue");
+        Check(caught.NewCatch && !caught.RedLine && afterCatch.NewCatch && !afterCatch.RedLine,
+            "the catch cue stays latched and skips red-line detection on later frames");
+    }
+
+    private static CapturedFrame WithRedLine(CapturedFrame frame, long sequence)
+    {
+        const int startX = 450, startY = 630, steps = 330;
+        var pixels = frame.Bgra.ToArray();
+        for (var step = 0; step <= steps; step++)
+        for (var thickness = -1; thickness <= 1; thickness++)
+        {
+            var x = startX + step * 2 + thickness;
+            var y = startY - step + thickness;
+            var offset = (y * frame.Width + x) * 4;
+            pixels[offset] = 0;
+            pixels[offset + 1] = 0;
+            pixels[offset + 2] = 255;
+            pixels[offset + 3] = 255;
+        }
+        return frame with { Sequence = sequence, Bgra = pixels };
     }
 
     private static void TestFishingNewCatchOcr(string assets)

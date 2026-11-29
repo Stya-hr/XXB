@@ -9,8 +9,9 @@ namespace XXB.Desktop.Session;
 internal sealed partial class WorkingSession
 {
     private sealed record FishingTemplateEntry(string Name, JsonElement? Legacy, FishingPreset? Preset);
-    private const int BuiltinPresetVersion = 1;
-    private const string DefaultFishingTemplateName = "海钓";
+    private const int BuiltinPresetVersion = 2;
+    private const string ReelOnlyTemplateName = "仅识别拉线（后台）";
+    private const string DefaultFishingTemplateName = ReelOnlyTemplateName;
 
     private void InitializeFishingTemplates(bool migrateSettings, bool firstRun)
     {
@@ -19,9 +20,10 @@ internal sealed partial class WorkingSession
         if (savedTemplates is { } document)
             SetFishingTemplates(ReadFishingTemplates(document, out migrateTemplates));
         var version = ReadBuiltinVersion(settings.Templates);
-        var addBuiltins = version < BuiltinPresetVersion;
+        var builtins = CreateBuiltinPresets(version);
+        var addBuiltins = builtins.Length > 0;
         if (addBuiltins)
-            SetFishingTemplates(templates.Concat(CreateBuiltinPresets())
+            SetFishingTemplates(templates.Concat(builtins)
                 .DistinctBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToArray());
 
         var selected = ResolveFishingTemplate(templates, SelectedFishingTemplate);
@@ -44,7 +46,7 @@ internal sealed partial class WorkingSession
         entries.FirstOrDefault(item => string.Equals(item.Name, DefaultFishingTemplateName, StringComparison.OrdinalIgnoreCase))?.Name ??
         entries.FirstOrDefault()?.Name;
 
-    private static FishingTemplateEntry[] CreateBuiltinPresets()
+    private static FishingTemplateEntry[] CreateBuiltinPresets(int version)
     {
         // Use the shipped legacy presets, independent of the user's current settings.
         var lake = new FishingOptions
@@ -66,12 +68,22 @@ internal sealed partial class WorkingSession
             Coastline = new(TargetX: 43, DockRight: 2.3, DockForward: 2.3, DockCooldown: 0,
                 TurnSpeed: 1400, MinimumTurnSpeed: 900)
         };
-        var line = Settings.Default.Line with { Model = "baixain.onnx" };
-        return
-        [
-            new(DefaultFishingTemplateName, null, new(sea, Settings.Default.Fish with { Model = "best.onnx" }, line, false, KeepInferenceDevices: true)),
-            new("湖钓", null, new(lake, Settings.Default.Fish with { Model = "best_640.onnx" }, line, false, KeepInferenceDevices: true))
-        ];
+        var line = Settings.Default.Line with { Model = YoloModelCatalog.WhiteLineDefault };
+        var presets = new List<FishingTemplateEntry>();
+        if (version < 1)
+        {
+            presets.Add(new("海钓", null,
+                new(sea, Settings.Default.Fish with { Model = YoloModelCatalog.FishDefault }, line, false, KeepInferenceDevices: true)));
+            presets.Add(new("湖钓", null,
+                new(lake, Settings.Default.Fish with { Model = YoloModelCatalog.LakeFishDefault }, line, false, KeepInferenceDevices: true)));
+        }
+        if (version < 2)
+        {
+            var reelOnly = sea with { AutoPatrol = false, AutoFind = false, Cast = false };
+            presets.Add(new(ReelOnlyTemplateName, null,
+                new(reelOnly, Settings.Default.Fish with { Model = YoloModelCatalog.FishDefault }, line, true, KeepInferenceDevices: true)));
+        }
+        return presets.ToArray();
     }
 
     private static int ReadBuiltinVersion(JsonElement? document) =>
@@ -81,10 +93,35 @@ internal sealed partial class WorkingSession
 
     public FishingPreset CurrentFishingPreset => new(FishingOptions, settings.Fish, settings.Line, BackgroundReel, Region);
 
+    private InferenceOptions MigrateModel(YoloModelKind kind, InferenceOptions options) =>
+        options with { Model = ModelCatalog.Migrate(kind, options.Model) };
+
+    private FishingOptions MigrateCoastlineModel(FishingOptions options)
+    {
+        var coast = options.Coastline ?? new();
+        return options with { Coastline = coast with { Model = ModelCatalog.Migrate(YoloModelKind.Coastline, coast.Model) } };
+    }
+
+    private Settings MigrateModelNames(Settings current) => current with
+    {
+        Fish = MigrateModel(YoloModelKind.Fish, current.Fish),
+        Line = MigrateModel(YoloModelKind.WhiteLine, current.Line),
+        Fishing = current.Fishing is { } fishing ? MigrateCoastlineModel(fishing) : null
+    };
+
+    private FishingPreset MigrateModelNames(FishingPreset preset) => preset with
+    {
+        Detection = MigrateModel(YoloModelKind.Fish, preset.Detection),
+        Line = MigrateModel(YoloModelKind.WhiteLine, preset.Line),
+        Options = MigrateCoastlineModel(preset.Options)
+    };
+
     public FishingPreset? ReadFishingTemplate(string name)
     {
         var template = templates.FirstOrDefault(item => item.Name == name);
         if (template?.Preset is { } preset)
+        {
+            preset = MigrateModelNames(preset);
             return preset.KeepInferenceDevices
                 ? preset with
                 {
@@ -92,9 +129,10 @@ internal sealed partial class WorkingSession
                     Line = preset.Line with { Backend = settings.Line.Backend }
                 }
                 : preset;
+        }
         if (template?.Legacy is not { } legacy)
             return null;
-        var imported = ApplyLegacyParameters(settings, new LegacyFishingTemplate(name, legacy));
+        var imported = MigrateModelNames(ApplyLegacyParameters(settings, new LegacyFishingTemplate(name, legacy)));
         return new(imported.Fishing!, imported.Fish, imported.Line, imported.BackgroundReel, imported.Region);
     }
 
@@ -196,7 +234,7 @@ internal sealed partial class WorkingSession
         FishingTemplates = updated.Select(item => item.Name).ToArray();
     }
 
-    private static IReadOnlyList<FishingTemplateEntry> ReadFishingTemplates(JsonElement document, out bool migrated)
+    private IReadOnlyList<FishingTemplateEntry> ReadFishingTemplates(JsonElement document, out bool migrated)
     {
         migrated = false;
         var entries = new List<FishingTemplateEntry>();
@@ -209,8 +247,9 @@ internal sealed partial class WorkingSession
                     throw new InvalidDataException("钓鱼模板缺少参数。");
                 var options = FishingRegionMigration.Restore(restored.Options, value.GetProperty("Options"), out var migratedPreset);
                 var recognition = restored.Recognition?.Normalize();
-                migrated |= migratedPreset || recognition != restored.Recognition;
-                preset = restored with { Options = options, Recognition = recognition };
+                var normalized = restored with { Options = options, Recognition = recognition };
+                preset = MigrateModelNames(normalized);
+                migrated |= migratedPreset || recognition != restored.Recognition || preset != normalized;
             }
             entries.Add(new(item.Name, item.Values, preset));
         }

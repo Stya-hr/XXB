@@ -1,7 +1,9 @@
 using System.IO;
+using System.Text.RegularExpressions;
 using OpenCvSharp;
 using XXB.Core.Abstractions;
 using XXB.Core.Fishing;
+using XXB.Windows.Capture;
 using XXB.Windows.Storage;
 using XXB.Windows.Ocr;
 
@@ -10,22 +12,20 @@ namespace XXB.Windows.Inference;
 public sealed class FishingVision : IDisposable
 {
     private readonly ReelVisionOptions options;
-    private readonly StaminaVisionOptions staminaOptions;
     private readonly NewCatchDialogueTracker newCatchDialogue = new();
     private PaddleTextRecognizer? textRecognizer;
-    private static readonly WindowRegion ToolsRegion = new(1747, 798, 128, 95);
+    private static readonly WindowRegion ToolLabelRegion = new(1774, 885, 114, 60);
     public static readonly WindowRegion NewCatchRegion = new(422, 734, 1075, 335);
     private const int NewCatchDetectionDimension = 960;
     private static readonly FishingImageSlot[] SearchableSlots =
-        [FishingImageSlot.Bite, FishingImageSlot.Tool];
+        [FishingImageSlot.Bite];
     private readonly Dictionary<FishingImageSlot, FishingImageSearch> searches = [];
 
     public FishingVision(string directory, ReelVisionOptions? settings = null,
-        StaminaVisionOptions? staminaSettings = null, bool reelEnabled = true, string? dataDirectory = null,
+        bool reelEnabled = true, string? dataDirectory = null,
         string? ocrDirectory = null)
     {
         options = settings ?? new();
-        staminaOptions = staminaSettings ?? new();
         if (!reelEnabled)
             return;
         ocrDirectory ??= Path.Combine(AppContext.BaseDirectory, "assets", "ocr");
@@ -49,7 +49,7 @@ public sealed class FishingVision : IDisposable
     internal static WindowRegion SearchRegion(FishingImageSlot slot, ReelVisionOptions options) => slot switch
     {
         FishingImageSlot.Bite => options.BiteRegion,
-        FishingImageSlot.Tool => ToolsRegion,
+        FishingImageSlot.Tool => throw new InvalidOperationException("Tool visibility is detected with OCR."),
         _ => NewCatchRegion
     };
 
@@ -60,7 +60,7 @@ public sealed class FishingVision : IDisposable
     }
 
     internal static Mat NativeImage(CapturedFrame frame) =>
-        Mat.FromPixelData(frame.Height, frame.Width, MatType.CV_8UC4, frame.Bgra.ToArray());
+        CapturedFrameMat.Create(frame);
 
     private static Mat ReferenceImage(Mat source)
     {
@@ -72,28 +72,44 @@ public sealed class FishingVision : IDisposable
     }
 
     public FishingFrame Observe(CapturedFrame frame, FishingStage stage, FishingPoint? fish, FishingPoint? bobber,
-        bool checkStamina = false, bool listenForBite = false)
+        bool listenForBite = false)
     {
         if (stage != FishingStage.Reel)
             newCatchDialogue.Reset();
-        if (stage is not (FishingStage.Bite or FishingStage.Reel) && !checkStamina && !listenForBite)
+        if (stage is not (FishingStage.Bite or FishingStage.Reel) && !listenForBite)
             return new(fish, bobber, false, false, false);
         var reeling = stage == FishingStage.Reel;
         var checkingBite = !reeling && (stage == FishingStage.Bite || listenForBite);
         using var native = NativeImage(frame);
-        using var reference = reeling || checkStamina ? ReferenceImage(native) : null;
-        var lowStamina = checkStamina && HasStaminaWarning(reference!, staminaOptions);
         if (!reeling)
         {
             return new(fish, bobber, checkingBite && Match(FishingImageSlot.Bite, native),
-                false, false, lowStamina);
+                false, false);
         }
 
-        using var red = new Mat(reference!, Crop(options.TensionRegion));
-        var text = textRecognizer!.Recognize(frame, NewCatchRegion, NewCatchDetectionDimension);
+        var text = newCatchDialogue.MatchedCue is null
+            ? textRecognizer!.Recognize(frame, NewCatchRegion, NewCatchDetectionDimension)
+            : null;
         var newCatch = newCatchDialogue.Observe(text, stage);
-        return new(fish, bobber, false, Match(FishingImageSlot.Tool, native), HasRedLine(red, options),
-            lowStamina, newCatch, newCatchDialogue.MatchedCue);
+        var toolText = textRecognizer!.Recognize(frame, ToolLabelRegion);
+        var tool = Regex.IsMatch(toolText, @"\bTab\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var redLine = false;
+        if (!newCatch)
+        {
+            using var reference = ReferenceImage(native);
+            using var red = new Mat(reference, Crop(options.TensionRegion));
+            redLine = HasRedLine(red, options);
+        }
+        return new(fish, bobber, false, tool, redLine,
+            NewCatch: newCatch, NewCatchCue: newCatchDialogue.MatchedCue);
+    }
+
+    public static bool DetectStamina(CapturedFrame frame, StaminaVisionOptions settings)
+    {
+        using var native = NativeImage(frame);
+        using var reference = ReferenceImage(native);
+        return HasStaminaWarning(reference, settings);
     }
 
     private static Rect Crop(WindowRegion region)

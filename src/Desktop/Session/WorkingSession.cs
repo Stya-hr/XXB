@@ -28,7 +28,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     private readonly object logWriteLock = new();
     private readonly List<LogEntry> logs = [];
     private readonly Dictionary<WindowTarget, WindowIdentity> identities = [];
-    private readonly Dictionary<ModuleId, CancellationTokenSource> running = [];
+    private readonly Dictionary<ModuleId, SessionRun> running = [];
     private readonly Dictionary<ModuleId, string> phases = [];
     private Settings settings = Settings.Default;
     private Dictionary<string, int> totals = [];
@@ -36,17 +36,18 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     private Dictionary<string, int> sessionCounts = [];
     private string? captureIssue;
     private bool logWriteFailed;
+    private bool logDiskWritesStopped;
     private bool disposed;
     private long logSequence;
 
-    public WorkingSession(PortableStore? storage = null)
+    public WorkingSession(PortableStore? storage = null, YoloModelCatalog? modelCatalog = null)
     {
         store = storage ?? PortableStore.ForApplication();
-        capture = new SharedCapture(windows);
+        ModelCatalog = modelCatalog ?? YoloModelCatalog.Application;
+        capture = new SharedCapture(new PrintWindowCapture());
         timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         timer.Tick += (_, _) =>
         {
-            capture.CaptureNext();
             MonitorCapture();
         };
         try
@@ -64,9 +65,12 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
                 Fish = settings.Fish ?? Settings.Default.Fish,
                 Line = settings.Line ?? Settings.Default.Line,
                 Fishing = fishing,
-                LogRetentionDays = Math.Clamp(settings.LogRetentionDays, 1, 3650)
+                LogRetentionDays = Math.Clamp(settings.LogRetentionDays, 0, 3650)
             };
             totals = settings.CreatureTotals ?? store.Read<Dictionary<string, int>>(CountsFile) ?? [];
+            var migratedModels = MigrateModelNames(settings);
+            migrateSettings |= migratedModels != settings;
+            settings = migratedModels;
             InitializeFishingTemplates(migrateSettings, firstRun: document.ValueKind == JsonValueKind.Undefined);
         }
         catch (Exception error) when (IsConfigurationError(error))
@@ -89,6 +93,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     public string AccentThemeKey => AccentThemeManager.Get(settings.AccentThemeKey).Key;
     public bool HasCatalogEditor => true;
     public bool SupportsCalibration => true;
+    public YoloModelCatalog ModelCatalog { get; }
     public bool BackgroundReel => settings.BackgroundReel;
     public PatrolMethod PatrolMethod => (settings.Fishing ?? new()).PatrolMethod;
     public FishingOptions FishingOptions => settings.Fishing ?? new();
@@ -112,8 +117,17 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     public string LogDirectory => store.LogDirectory;
     public bool LogCleanupEnabled => settings.LogCleanupEnabled;
     public int LogRetentionDays => settings.LogRetentionDays;
+    public bool HasSeenOpenSourceNotice => settings.OpenSourceNoticeSeen;
     public WindowRegion Region => settings.Region ?? DefaultOcrRegion;
     private WindowIdentity TargetIdentity => settings.Target ?? PrintWindowCapture.DefaultTarget;
+
+    public void MarkOpenSourceNoticeSeen()
+    {
+        if (settings.OpenSourceNoticeSeen)
+            return;
+        settings = settings with { OpenSourceNoticeSeen = true };
+        SaveSettings();
+    }
 
     public ModuleState GetModule(ModuleId module) => new(module, running.ContainsKey(module), phases.GetValueOrDefault(module, "待启动"));
 
@@ -121,7 +135,9 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
 
     public void SetInference(InferenceTask task, InferenceOptions options)
     {
-        if (CalibrationRunning || options == GetInference(task))
+        var current = GetInference(task);
+        if (CalibrationRunning || options == current ||
+            (options.Backend != current.Backend && running.ContainsKey(ModuleId.Fishing)))
             return;
         settings = task == InferenceTask.Detection ? settings with { Fish = options } : settings with { Line = options };
         SaveSettings();
@@ -200,7 +216,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
 
     public void SetLogRetentionDays(int days)
     {
-        days = Math.Clamp(days, 1, 3650);
+        days = Math.Clamp(days, 0, 3650);
         if (LogRetentionDays == days)
             return;
 
@@ -354,28 +370,29 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             if (running.TryGetValue(module, out var current))
             {
                 phases[module] = "正在停止";
-                current.Cancel();
+                current.Source.Cancel();
                 if (module == ModuleId.Fishing)
                     ReleaseFishingInput();
                 Notify();
             }
             return;
         }
-        if (running.ContainsKey(module) || module == ModuleId.Fishing && CalibrationRunning)
+        if (disposed || running.ContainsKey(module) || module == ModuleId.Fishing && CalibrationRunning)
             return;
 
-        var source = new CancellationTokenSource();
+        var run = new SessionRun();
         var fishingLog = module == ModuleId.Fishing ? new FishingRunLog() : null;
-        running.Add(module, source);
+        running.Add(module, run);
         phases[module] = "正在初始化";
         UpdateCapture();
         Log(LogLevel.Normal, ModuleName(module), fishingLog is null ? "已启动" : FishingStartMessage());
         Notify();
-        _ = RunModuleAsync(module, source, fishingLog);
+        _ = RunModuleAsync(module, run, fishingLog);
     }
 
-    private async Task RunModuleAsync(ModuleId module, CancellationTokenSource source, FishingRunLog? fishingLog)
+    private async Task RunModuleAsync(ModuleId module, SessionRun run, FishingRunLog? fishingLog)
     {
+        var source = run.Source;
         try
         {
             if (module == ModuleId.Recognition)
@@ -399,6 +416,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         {
             running.Remove(module);
             source.Dispose();
+            run.Completion.SetResult();
             UpdateCapture();
             Notify();
         }
@@ -485,86 +503,6 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         counts.GroupBy(entry => renames.GetValueOrDefault(entry.Key, entry.Key))
             .ToDictionary(group => group.Key, group => group.Sum(entry => entry.Value));
 
-    public void ImportLegacy(string directory)
-    {
-        if (running.Count > 0 || CalibrationRunning)
-            return;
-        try
-        {
-            string? Find(string name) => new[] { Path.Combine(directory, "user_data", name),
-                Path.Combine(directory, "ui", name), Path.Combine(directory, name) }.FirstOrDefault(File.Exists);
-            var windowPath = Find("window_state.json");
-            var catalogPath = Find("creature_catalog.json");
-            var templatePath = Find("param_templates.json");
-            if (windowPath is null && catalogPath is null && templatePath is null)
-                throw new InvalidDataException("所选目录没有旧版窗口配置、模板或生物目录。");
-            var candidate = settings;
-            var importedTemplates = templates;
-            IReadOnlyList<CatalogEntry>? importedCatalog = null;
-            if (windowPath is not null)
-            {
-                using var document = JsonDocument.Parse(File.ReadAllText(windowPath));
-                var root = document.RootElement;
-                string GetString(string key) => root.TryGetProperty(key, out var value) ? value.GetString() ?? "" : "";
-                var identity = new WindowIdentity(GetString("window_target_title"), GetString("window_target_process"), GetString("window_target_class"));
-                candidate = candidate with { Target = GetString("window_target_mode") == "custom" && identity != new WindowIdentity("", "", "") ? identity : null };
-                if (root.TryGetProperty("creature_ocr_roi", out var roi) && roi.ValueKind == JsonValueKind.Array &&
-                    roi.GetArrayLength() == 4)
-                    candidate = candidate with { Region = new WindowRegion(roi[0].GetInt32(), roi[1].GetInt32(),
-                        roi[2].GetInt32(), roi[3].GetInt32()).Normalize() };
-                var outer = new LegacyFishingTemplate("启动配置", root);
-                candidate = ApplyLegacyParameters(candidate, outer);
-                if (root.TryGetProperty("params", out var parameters) && parameters.ValueKind == JsonValueKind.Object)
-                    candidate = ApplyLegacyParameters(candidate, new("启动配置", parameters));
-                Backend? backend = GetString("inference_provider").ToLowerInvariant() switch
-                {
-                    "cpu" => Backend.CPU,
-                    "dml" or "directml" => Backend.DirectML,
-                    _ => null
-                };
-                if (backend is { } legacyBackend)
-                    candidate = candidate with
-                    {
-                        Fish = candidate.Fish with { Backend = legacyBackend },
-                        Line = candidate.Line with { Backend = legacyBackend }
-                    };
-            }
-            if (catalogPath is not null)
-            {
-                using var document = JsonDocument.Parse(File.ReadAllText(catalogPath));
-                importedCatalog = CreatureCatalog.ReadLegacyEntries(document.RootElement);
-                candidate = candidate with { Catalog = document.RootElement.Clone() };
-            }
-            if (templatePath is not null)
-            {
-                using var document = JsonDocument.Parse(File.ReadAllText(templatePath));
-                importedTemplates = templates.Concat(ReadFishingTemplates(document.RootElement, out _))
-                    .DistinctBy(template => template.Name, StringComparer.OrdinalIgnoreCase).ToArray();
-                candidate = candidate with
-                {
-                    Templates = WriteFishingTemplates(importedTemplates, ReadBuiltinVersion(settings.Templates)),
-                    SelectedFishingTemplate = ResolveFishingTemplate(importedTemplates, candidate.SelectedFishingTemplate)
-                };
-            }
-            if (importedCatalog is not null && (totals.Count > 0 || sessionCounts.Count > 0))
-                ReplaceCatalog(candidate, importedCatalog);
-            else
-            {
-                store.Write(SettingsFile, candidate);
-                settings = candidate;
-            }
-            SetFishingTemplates(importedTemplates);
-            capture.Stop();
-            RefreshTargets();
-            UpdateCapture();
-            Log(LogLevel.Normal, "迁移", "已读取旧版数据");
-        }
-        catch (Exception error) when (IsConfigurationError(error))
-        {
-            Log(LogLevel.Error, "迁移", error.Message);
-        }
-    }
-
     private static bool IsConfigurationError(Exception error) =>
         error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or KeyNotFoundException
             or InvalidOperationException or FormatException or ArgumentException;
@@ -639,18 +577,30 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
 
     private void CleanupLogsIfNeeded()
     {
-        if (!settings.LogCleanupEnabled)
+        if (!settings.LogCleanupEnabled || settings.LogRetentionDays == 0)
             return;
 
+        var failure = CleanupLogs(settings.LogRetentionDays);
+        if (failure is not null)
+            Log(LogLevel.Warning, "日志", $"定期清理失败：{failure}");
+    }
+
+    private string? CleanupLogs(int retentionDays)
+    {
         try
         {
-            var removed = store.CleanupLogs(settings.LogRetentionDays);
-            if (removed > 0)
+            var (removed, failures) = store.CleanupLogs(retentionDays);
+            if (retentionDays > 0 && removed > 0)
                 Log(LogLevel.Normal, "日志", $"已清理 {removed} 个过期日志文件");
+            if (failures.Count == 0)
+                return null;
+
+            var names = string.Join("、", failures.Take(5));
+            return $"有 {failures.Count} 个日志文件无法删除：{names}{(failures.Count > 5 ? " 等" : "")}";
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            Log(LogLevel.Warning, "日志", $"定期清理失败：{error.Message}");
+            return error.Message;
         }
     }
 
@@ -661,13 +611,18 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         {
             var entry = AddLogEntry(level, source, message);
             added.Add(entry);
-            if (!logWriteFailed)
+            if (!logDiskWritesStopped)
             {
-                try { store.AppendLog($"{entry.Time:HH:mm:ss} [{entry.Level}] {source} {message}"); }
+                try
+                {
+                    store.AppendLog($"{entry.Time:HH:mm:ss} [{entry.Level}] {source} {message}");
+                    logWriteFailed = false;
+                }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
+                    if (!logWriteFailed)
+                        added.Add(AddLogEntry(LogLevel.Error, "日志", $"日志写入失败：{error.Message}"));
                     logWriteFailed = true;
-                    added.Add(AddLogEntry(LogLevel.Error, "数据", error.Message));
                 }
             }
         }
@@ -695,8 +650,34 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
 
     private static string ModuleName(ModuleId module) => module == ModuleId.Fishing ? "钓鱼" : "获取统计";
 
+    internal async Task<string?> ShutdownAsync()
+    {
+        var pending = running.Values.Select(run => run.Completion.Task).ToList();
+        if (calibrationRun is { } calibration)
+            pending.Add(calibration.Completion.Task);
+        StopForShutdown();
+        try
+        {
+            await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        catch (TimeoutException)
+        {
+            Log(LogLevel.Warning, "运行", "应用退出，部分任务尚未完成收尾");
+        }
+        return FinishShutdown();
+    }
+
     public void Dispose()
     {
+        StopForShutdown();
+        FinishShutdown();
+    }
+
+    private void StopForShutdown()
+    {
+        if (disposed)
+            return;
+
         disposed = true;
         StopAll();
         timer.Stop();
@@ -704,12 +685,36 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         ReleaseFishingInput();
     }
 
+    private string? FinishShutdown()
+    {
+        lock (logWriteLock)
+        {
+            if (logDiskWritesStopped)
+                return null;
+            logDiskWritesStopped = true;
+        }
+
+        if (!settings.LogCleanupEnabled || settings.LogRetentionDays != 0 || CleanupLogs(0) is not { } failure)
+            return null;
+
+        var message = $"退出时清理日志失败：{failure}";
+        Log(LogLevel.Warning, "日志", message);
+        return message;
+    }
+
+    private sealed class SessionRun
+    {
+        public CancellationTokenSource Source { get; } = new();
+        public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     private sealed record Settings(WindowIdentity? Target, bool SafeMode, WindowRegion? Region, InferenceOptions Fish, InferenceOptions Line,
         bool BackgroundReel = false, FishingOptions? Fishing = null, JsonElement? Catalog = null, JsonElement? Templates = null,
         Dictionary<string, int>? CreatureTotals = null, bool RunAsAdministrator = false, string? SelectedFishingTemplate = null,
         ModuleHotkey? FishingHotkey = null, ModuleHotkey? RecognitionHotkey = null, string? AccentThemeKey = null,
-        string? ThemeModeKey = null, bool LogCleanupEnabled = true, int LogRetentionDays = 3)
+        string? ThemeModeKey = null, bool LogCleanupEnabled = true, int LogRetentionDays = 0,
+        bool OpenSourceNoticeSeen = false)
     {
-        public static Settings Default { get; } = new(null, true, DefaultOcrRegion, new(Backend.DirectML, 50), new(Backend.CPU, 50));
+        public static Settings Default { get; } = new(null, false, DefaultOcrRegion, new(Backend.DirectML, 50), new(Backend.CPU, 50));
     }
 }

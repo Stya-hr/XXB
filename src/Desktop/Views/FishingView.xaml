@@ -1,4 +1,5 @@
-<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+<ResourceDictionary x:Class="XXB.Desktop.Views.FishingView"
+                    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:controls="clr-namespace:XXB.Desktop.Controls"
                     xmlns:core="clr-namespace:XXB.Core.Abstractions;assembly=Core"
@@ -21,6 +22,31 @@
         <Setter Property="Width" Value="152" />
         <Setter Property="MinHeight" Value="30" />
         <Setter Property="Margin" Value="6,0,0,5" />
+    </Style>
+    <Style x:Key="FishingModelChoice" TargetType="ComboBox" BasedOn="{StaticResource FishingChoice}">
+        <Style.Triggers>
+            <Trigger Property="SelectedIndex" Value="-1">
+                <Setter Property="ToolTip" Value="请选择目录中可用的 YOLO 模型。" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+    <Style x:Key="FishingBenchmarkButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="Content" Value="设备测速" />
+        <Setter Property="Width" Value="152" />
+        <Setter Property="HorizontalAlignment" Value="Right" />
+        <Setter Property="Margin" Value="0,0,0,5" />
+        <Setter Property="ToolTip" Value="测试当前 YOLO 模型的 CPU 和 DirectML 推理耗时" />
+    </Style>
+    <Style x:Key="FishingBenchmarkResult" TargetType="TextBlock" BasedOn="{StaticResource Supporting}">
+        <Setter Property="TextWrapping" Value="NoWrap" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Margin" Value="0,0,8,5" />
+        <Style.Triggers>
+            <Trigger Property="Text" Value="">
+                <Setter Property="Visibility" Value="Collapsed" />
+            </Trigger>
+        </Style.Triggers>
     </Style>
     <Style x:Key="FishingSwitch" TargetType="controls:ToggleSwitch" BasedOn="{StaticResource Switch}">
         <Setter Property="Margin" Value="0,0,0,5" />
@@ -394,7 +420,7 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
-            <TextBlock Text="钓鱼" Style="{StaticResource PageTitle}" Margin="0,0,0,10" />
+            <TextBlock Text="钓鱼" Style="{StaticResource PageTitle}" Margin="0,0,0,16" />
             <controls:SlidingTabControl Grid.Row="1" SelectedIndex="{Binding FishingTab, Mode=TwoWay}"
                                         Style="{StaticResource SlidingTabs}">
                 <TabItem Header="模板">
@@ -493,11 +519,12 @@
                                     </DockPanel>
                                     <DockPanel>
                                         <ComboBox x:Name="PatrolDevice" DockPanel.Dock="Right" Style="{StaticResource FishingChoice}" ItemsSource="{Binding Backends}"
+                                                  IsEnabled="{Binding CanEditInferenceDevice}"
                                                   AutomationProperties.AutomationId="LineBackend" SelectedItem="{Binding LineBackend, Mode=TwoWay}" />
                                         <Label Content="推理设备" Target="{Binding ElementName=PatrolDevice}" VerticalAlignment="Center" Padding="0" />
                                     </DockPanel>
                                     <DockPanel Visibility="{Binding UsesWhiteLine, Converter={StaticResource VisibleWhen}}">
-                                        <ComboBox x:Name="LineModel" DockPanel.Dock="Right" Style="{StaticResource FishingChoice}"
+                                        <ComboBox x:Name="LineModel" DockPanel.Dock="Right" Style="{StaticResource FishingModelChoice}" DropDownOpened="RefreshModelChoices"
                                                   ItemsSource="{Binding LineModels}" SelectedItem="{Binding LineModel, Mode=TwoWay}" />
                                         <Label Content="YOLO 模型" Target="{Binding ElementName=LineModel}" VerticalAlignment="Center" Padding="0" />
                                     </DockPanel>
@@ -511,10 +538,21 @@
                                                 </Style.Triggers>
                                             </Style>
                                         </DockPanel.Style>
-                                        <ComboBox x:Name="CoastModel" DockPanel.Dock="Right" Style="{StaticResource FishingChoice}"
+                                        <ComboBox x:Name="CoastModel" DockPanel.Dock="Right" Style="{StaticResource FishingModelChoice}" DropDownOpened="RefreshModelChoices"
                                                   ItemsSource="{Binding CoastlineModels}" SelectedItem="{Binding CoastlineModel, Mode=TwoWay}" />
                                         <Label Content="YOLO 模型" Target="{Binding ElementName=CoastModel}" VerticalAlignment="Center" Padding="0" />
                                     </DockPanel>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding PatrolBenchmarkResult, TargetNullValue=''}"
+                                                   Style="{StaticResource FishingBenchmarkResult}" ToolTip="{Binding PatrolBenchmarkResult}"
+                                                   AutomationProperties.AutomationId="PatrolBenchmarkResult" />
+                                        <Button x:Name="PatrolBenchmark" Grid.Column="1" Style="{StaticResource FishingBenchmarkButton}"
+                                                Command="{Binding BenchmarkPatrolModel}" />
+                                    </Grid>
                                     <StackPanel IsEnabled="{Binding CanEditPatrolMethod}">
                                         <Border Style="{StaticResource FishingDivider}" />
                                         <TextBlock Text="人物基准点" Style="{StaticResource FishingHeading}" />
@@ -574,15 +612,27 @@
                                 <TextBlock Text="检测设置" Style="{StaticResource FishingHeading}" />
                                 <DockPanel>
                                     <ComboBox x:Name="DetectionDevice" DockPanel.Dock="Right" Style="{StaticResource FishingChoice}"
+                                              IsEnabled="{Binding CanEditInferenceDevice}"
                                               ItemsSource="{Binding Backends}" SelectedItem="{Binding DetectionBackend, Mode=TwoWay}"
                                               AutomationProperties.AutomationId="DetectionBackend" />
                                     <Label Content="推理设备" Target="{Binding ElementName=DetectionDevice}" VerticalAlignment="Center" Padding="0" />
                                 </DockPanel>
                                 <DockPanel>
-                                    <ComboBox x:Name="FishModel" DockPanel.Dock="Right" Style="{StaticResource FishingChoice}"
+                                    <ComboBox x:Name="FishModel" DockPanel.Dock="Right" Style="{StaticResource FishingModelChoice}" DropDownOpened="RefreshModelChoices"
                                               ItemsSource="{Binding DetectionModels}" SelectedItem="{Binding DetectionModel, Mode=TwoWay}" />
                                     <Label Content="YOLO 模型" Target="{Binding ElementName=FishModel}" VerticalAlignment="Center" Padding="0" />
                                 </DockPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding FishBenchmarkResult, TargetNullValue=''}"
+                                               Style="{StaticResource FishingBenchmarkResult}" ToolTip="{Binding FishBenchmarkResult}"
+                                               AutomationProperties.AutomationId="FishBenchmarkResult" />
+                                    <Button x:Name="FishBenchmark" Grid.Column="1" Style="{StaticResource FishingBenchmarkButton}"
+                                            Command="{Binding BenchmarkFishModel}" />
+                                </Grid>
                                 <Border Style="{StaticResource FishingDivider}" />
                                 <TextBlock Text="识别置信度" Style="{StaticResource FishingHeading}" />
                                 <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding FishConfidence}" />

@@ -45,7 +45,7 @@ internal sealed class PreviewSession : IWorkbenchSession
     public void SavePreviewPreferences(PreviewPreferences preferences) => PreviewPreferences = preferences;
     public string LogDirectory => "data/logs";
     public bool LogCleanupEnabled { get; private set; } = true;
-    public int LogRetentionDays { get; private set; } = 3;
+    public int LogRetentionDays { get; private set; }
     public FishingOptions FishingOptions { get; private set; } = new();
     public WindowRegion Region { get; private set; } = new(115, 606, 114, 36);
     public PatrolMethod PatrolMethod => FishingOptions.PatrolMethod;
@@ -171,7 +171,7 @@ internal sealed class PreviewSession : IWorkbenchSession
 
     public void SetLogRetentionDays(int days)
     {
-        days = Math.Clamp(days, 1, 3650);
+        days = Math.Clamp(days, 0, 3650);
         if (LogRetentionDays == days)
             return;
 

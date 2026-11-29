@@ -6,10 +6,10 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
-using Microsoft.Win32;
 using XXB.Core.Fishing;
 using XXB.Desktop.Session;
 using XXB.Desktop.Themes;
+using XXB.Desktop.Views;
 
 namespace XXB.Desktop.ViewModels;
 
@@ -59,7 +59,17 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             () => session.CalibrationRunning || session.SupportsCalibration && !session.SafeMode && !Fishing.IsRunning);
         ApplyCalibration = new UiCommand(_ => session.ApplyCalibration(),
             () => session.CanApplyCalibration && !Fishing.IsRunning);
+        BenchmarkFishModel = new UiCommand(async _ => await RunBenchmarkAsync(YoloModelKind.Fish),
+            () => CanBenchmark(YoloModelKind.Fish));
+        BenchmarkPatrolModel = new UiCommand(async _ => await RunBenchmarkAsync(PatrolModelKind),
+            () => CanBenchmark(PatrolModelKind));
         TogglePreview = new UiCommand(_ => session.SetPreview(!session.PreviewVisible));
+        OpenFishingTutorial = new UiCommand(_ => ShowFishingTutorial());
+        CheckRuntimeEnvironment = new UiCommand(owner =>
+        {
+            var dialog = new RuntimeEnvironmentDialog { Owner = owner as Window ?? Application.Current?.MainWindow };
+            dialog.ShowDialog();
+        });
         PickPreviewRegion = new UiCommand(parameter =>
         {
             if (parameter is RecognitionRegion kind && session.CanEditRegion(kind))
@@ -69,31 +79,18 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             }
         });
         RefreshTargets = new UiCommand(_ => session.RefreshTargets(), () => CanSelectTarget);
-        ImportLegacy = new UiCommand(_ =>
-        {
-            var dialog = new OpenFolderDialog { Title = "选择旧版软件目录" };
-            if (dialog.ShowDialog() == true)
-                session.ImportLegacy(dialog.FolderName);
-        }, () => CanSelectTarget);
         OpenLogDirectory = new UiCommand(_ => session.OpenLogDirectory());
         SaveAsFishingTemplate = new UiCommand(_ => SaveFishingTemplateAs(), () => CanEditPatrolMethod);
         RenameFishingTemplate = new UiCommand(_ => RenameSelectedFishingTemplate(), HasEditableTemplate);
-        SaveFishingTemplate = new UiCommand(_ => ConfirmTemplateAction("保存"), HasEditableTemplate);
-        DeleteFishingTemplate = new UiCommand(_ => ConfirmTemplateAction("删除"), HasEditableTemplate);
+        SaveFishingTemplate = new UiCommand(_ => ConfirmTemplateSave(), HasEditableTemplate);
+        DeleteFishingTemplate = new UiCommand(_ => DeleteSelectedFishingTemplate(), HasEditableTemplate);
         CancelTemplateChange = new UiCommand(_ => ClearTemplateConfirmation());
         CommitTemplateChange = new UiCommand(_ =>
         {
             var name = SelectedFishingTemplate!;
-            var action = pendingTemplateAction;
             ClearTemplateConfirmation();
-            TemplateAction(() =>
-            {
-                if (action == "删除")
-                    session.DeleteFishingTemplate(name);
-                else
-                    session.SaveFishingTemplate(name, true);
-            });
-        }, () => HasEditableTemplate() && pendingTemplateAction is not null);
+            TemplateAction(() => session.SaveFishingTemplate(name, true));
+        }, () => HasEditableTemplate() && saveTemplateConfirmationPending);
         EditCatalog = new UiCommand(_ =>
         {
             catalogError = null;
@@ -187,6 +184,8 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public string Page { get => page; private set => page = value; }
     public ICommand Navigate { get; }
     public UiCommand OpenLogDirectory { get; }
+    public UiCommand OpenFishingTutorial { get; }
+    public UiCommand CheckRuntimeEnvironment { get; }
     public ICommand StopAll => stopAll;
     public ICommand TogglePreview { get; }
     public ICommand PickPreviewRegion { get; }
@@ -197,7 +196,6 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public string CalibrationLabel => session.CalibrationRunning ? "取消拖动修正" : "拖动修正";
     public string CalibrationStatus => session.CalibrationStatus;
     public UiCommand RefreshTargets { get; }
-    public UiCommand ImportLegacy { get; }
     public UiCommand EditCatalog { get; }
     public string? CatalogError => catalogError;
     public ModuleRow Fishing { get; }
@@ -274,6 +272,9 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             if (!session.LogCleanupEnabled)
                 return "定期清理已关闭";
 
+            if (session.LogRetentionDays == 0)
+                return "软件正常退出时删除全部日志文件";
+
             return $"保留最近 {session.LogRetentionDays} 天的日志，启动时清理更早的文件";
         }
     }
@@ -284,6 +285,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public int RoiHeight { get => session.Region.Height; set => session.SetRegion(session.Region with { Height = value }); }
     public bool CanEditRecognitionRegion => session.CanEditRegion(RecognitionRegion.Ocr);
     public bool CanEditFishing => !session.CalibrationRunning;
+    public bool CanEditInferenceDevice => CanEditFishing && !Fishing.IsRunning;
     public bool CanEditPatrolMethod => CanEditFishing && !Fishing.IsRunning;
     public IReadOnlyList<string> PatrolMethods { get; } = ["白线绕行", "海岸环行"];
     public int PatrolMethodIndex { get => (int)session.PatrolMethod; set { if (value is 0 or 1) session.SetPatrolMethod((PatrolMethod)value); } }
@@ -315,16 +317,16 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         }
     }
     public Backend[] Backends { get; } = Enum.GetValues<Backend>();
-    public string[] DetectionModels => ModelChoices("fish", "best.onnx", session.GetInference(InferenceTask.Detection).Model);
-    public string[] LineModels => ModelChoices("baixian", "baixain.onnx", session.GetInference(InferenceTask.LineSegmentation).Model);
-    public string DetectionModel
+    public string[] DetectionModels => Models(YoloModelKind.Fish);
+    public string[] LineModels => Models(YoloModelKind.WhiteLine);
+    public string? DetectionModel
     {
-        get => session.GetInference(InferenceTask.Detection).Model is { Length: > 0 } model ? model : "best.onnx";
+        get => YoloModelCatalog.Resolve(YoloModelKind.Fish, session.GetInference(InferenceTask.Detection).Model, DetectionModels);
         set { if (!string.IsNullOrEmpty(value)) session.SetInference(InferenceTask.Detection, session.GetInference(InferenceTask.Detection) with { Model = value }); }
     }
-    public string LineModel
+    public string? LineModel
     {
-        get => session.GetInference(InferenceTask.LineSegmentation).Model is { Length: > 0 } model ? model : "baixain.onnx";
+        get => YoloModelCatalog.Resolve(YoloModelKind.WhiteLine, session.GetInference(InferenceTask.LineSegmentation).Model, LineModels);
         set { if (!string.IsNullOrEmpty(value)) session.SetInference(InferenceTask.LineSegmentation, session.GetInference(InferenceTask.LineSegmentation) with { Model = value }); }
     }
     public IReadOnlyList<RecognitionCountGroup> RecognitionGroups => session.RecognitionGroups;
@@ -366,6 +368,15 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         lastLogSequence = snapshot.Length == 0 ? 0 : snapshot[^1].Sequence;
         logRows.ReplaceWith(snapshot);
         logTimer.Start();
+    }
+
+    private static void ShowFishingTutorial()
+    {
+        var dialog = new Views.FishingTutorialDialog
+        {
+            Owner = Application.Current?.MainWindow
+        };
+        dialog.ShowDialog();
     }
 
     private void FlushPendingLogs()
@@ -450,10 +461,11 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             row.Refresh();
         stopAll.Requery();
         RefreshTargets.Requery();
-        ImportLegacy.Requery();
         NotifyTemplateProperties();
         ToggleCalibration.Requery();
         ApplyCalibration.Requery();
+        BenchmarkFishModel.Requery();
+        BenchmarkPatrolModel.Requery();
         EditCatalog.Requery();
         foreach (var field in AllFishingFields)
             field.Refresh();
@@ -570,6 +582,7 @@ internal sealed class ModuleRow : INotifyPropertyChanged
         get => owner.SelectedFishingTemplate;
         set => owner.SelectedFishingTemplate = value;
     }
+    public string FishingEnabledSteps => owner.FishingEnabledSteps;
     public bool AutoPatrol { get => owner.AutoPatrol; set => owner.AutoPatrol = value; }
     public bool AutoFind { get => owner.AutoFind; set => owner.AutoFind = value; }
     public bool AutoCast { get => owner.AutoCast; set => owner.AutoCast = value; }
@@ -616,6 +629,7 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     {
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(FishingTemplates)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SelectedFishingTemplate)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(FishingEnabledSteps)));
     }
 }
 

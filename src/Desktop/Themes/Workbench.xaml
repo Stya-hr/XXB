@@ -262,6 +262,7 @@
         <Setter Property="Margin" Value="0,0,7,0" />
     </Style>
     <Style x:Key="PageTitle" TargetType="TextBlock">
+        <Setter Property="MinHeight" Value="{StaticResource ControlHeight}" />
         <Setter Property="FontSize" Value="24" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="VerticalAlignment" Value="Center" />

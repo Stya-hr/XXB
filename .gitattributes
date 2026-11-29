@@ -1,0 +1,9 @@
+* text=auto eol=lf
+
+*.dll binary -eol
+*.exe binary -eol
+*.ico binary -eol
+*.onnx binary -eol
+*.png binary -eol
+*.xlsx binary -eol
+*.zip binary -eol

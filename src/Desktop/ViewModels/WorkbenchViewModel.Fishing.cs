@@ -2,20 +2,23 @@ using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Threading;
 using XXB.Core.Abstractions;
 using XXB.Core.Fishing;
 using XXB.Desktop.Session;
 using XXB.Desktop.Views;
+using XXB.Windows.Inference;
 
 namespace XXB.Desktop.ViewModels;
 
 internal sealed partial class WorkbenchViewModel
 {
     private string? templateError;
-    private string? pendingTemplateAction;
+    private bool saveTemplateConfirmationPending;
     private int fishingTab;
-    private readonly Dictionary<string, string[]> installedModels = [];
-    private readonly Dictionary<string, string[]> modelChoices = [];
+    private readonly Dictionary<YoloModelKind, string[]> modelChoices = [];
+    private readonly Dictionary<(YoloModelKind Kind, string Model, Backend Backend), string> benchmarkResults = [];
+    private (YoloModelKind Kind, string Model, Backend Backend)? benchmarkInProgress;
     private RecognitionRegionEditor[] regionEditors = [];
 
     public int FishingTab
@@ -34,15 +37,18 @@ internal sealed partial class WorkbenchViewModel
     public UiCommand DeleteFishingTemplate { get; }
     public UiCommand CommitTemplateChange { get; }
     public ICommand CancelTemplateChange { get; }
+    public UiCommand BenchmarkFishModel { get; }
+    public UiCommand BenchmarkPatrolModel { get; }
+    public string? FishBenchmarkResult => GetBenchmarkResult(YoloModelKind.Fish);
+    public string? PatrolBenchmarkResult => GetBenchmarkResult(PatrolModelKind);
     public string? TemplateError => templateError;
-    public bool HasTemplateConfirmation => pendingTemplateAction is not null;
-    public string TemplateConfirmation => pendingTemplateAction == "保存"
-        ? $"确认保存当前参数到「{SelectedFishingTemplate}」？"
-        : $"确认删除模板「{SelectedFishingTemplate}」？";
+    public bool HasTemplateConfirmation => saveTemplateConfirmationPending;
+    public string TemplateConfirmation => $"确认保存当前参数到「{SelectedFishingTemplate}」？";
     public string TemplateComparisonTitle => SelectedFishingTemplate is { } name
         ? $"参数差异（与{name}模板对比）"
         : "参数差异（未选择模板）";
     internal Func<string, string?> TemplateNamePrompt { get; set; } = ShowTemplateNameDialog;
+    internal Func<string, bool> TemplateDeleteConfirmationPrompt { get; set; } = ShowTemplateDeleteDialog;
 
     public string? SelectedFishingTemplate
     {
@@ -52,12 +58,31 @@ internal sealed partial class WorkbenchViewModel
             if (value is null || value == SelectedFishingTemplate || !CanEditPatrolMethod || !FishingTemplates.Contains(value))
                 return;
 
-            pendingTemplateAction = null;
+            saveTemplateConfirmationPending = false;
             TemplateAction(() =>
             {
                 session.ApplyFishingTemplate(value);
                 CancelRegionEdits();
             });
+        }
+    }
+
+    public string FishingEnabledSteps
+    {
+        get
+        {
+            if (SelectedFishingTemplate is not { } name || session.ReadFishingTemplate(name) is not { } template)
+                return "未选择模板";
+
+            var options = template.Options;
+            var steps = new List<string>(5);
+            if (options.AutoPatrol)
+                steps.Add(options.PatrolMethod == PatrolMethod.Coastline ? "海岸环行" : "白线巡线");
+            if (options.AutoFind) steps.Add("找鱼");
+            if (options.Cast) steps.Add("抛竿");
+            if (options.Reel) steps.Add("收线");
+            if (options.Stamina) steps.Add("体力检测");
+            return steps.Count == 0 ? "无" : string.Join(" - ", steps);
         }
     }
 
@@ -99,7 +124,7 @@ internal sealed partial class WorkbenchViewModel
             Compare("找鱼功能开关", now.Options.AutoFind, saved.Options.AutoFind);
             Compare("抛竿功能开关", now.Options.Cast, saved.Options.Cast);
             Compare("拉线功能开关", now.Options.Reel, saved.Options.Reel);
-            Compare("补充耐力功能开关", now.Options.Stamina, saved.Options.Stamina);
+            Compare("补充体力功能开关", now.Options.Stamina, saved.Options.Stamina);
             Compare("后台左键", now.BackgroundReel, saved.BackgroundReel);
             Compare("拖漂闭合验证", now.Options.CastMotion.ClosedLoop, saved.Options.CastMotion.ClosedLoop);
             if (saved.Recognition is not null)
@@ -120,10 +145,10 @@ internal sealed partial class WorkbenchViewModel
         });
     }
 
-    public string[] CoastlineModels => ModelChoices("haiyang", "haiyang.onnx", CoastlineModel);
-    public string CoastlineModel
+    public string[] CoastlineModels => Models(YoloModelKind.Coastline);
+    public string? CoastlineModel
     {
-        get => session.FishingOptions.Coastline.Model;
+        get => YoloModelCatalog.Resolve(YoloModelKind.Coastline, session.FishingOptions.Coastline.Model, CoastlineModels);
         set
         {
             if (!string.IsNullOrEmpty(value))
@@ -131,20 +156,94 @@ internal sealed partial class WorkbenchViewModel
         }
     }
 
-    private string[] ModelChoices(string folder, string defaultModel, string selected)
+    private string[] Models(YoloModelKind kind)
     {
-        if (!installedModels.TryGetValue(folder, out var choices))
+        if (!modelChoices.TryGetValue(kind, out var names))
+            modelChoices[kind] = names = session.ModelCatalog.List(kind);
+        return names;
+    }
+
+    internal void RefreshModels(YoloModelKind kind)
+    {
+        var names = session.ModelCatalog.List(kind);
+        if (modelChoices.TryGetValue(kind, out var current) && names.SequenceEqual(current))
+            return;
+
+        modelChoices[kind] = names;
+        var (choices, selected) = kind switch
         {
-            var directory = Path.Combine(AppContext.BaseDirectory, "assets", folder);
-            var files = Directory.Exists(directory) ? Directory.EnumerateFiles(directory, "*.onnx").Select(Path.GetFileName) : [];
-            choices = [defaultModel, .. files.OfType<string>().Where(name => name != defaultModel).Order()];
-            installedModels[folder] = choices;
+            YoloModelKind.Fish => (nameof(DetectionModels), nameof(DetectionModel)),
+            YoloModelKind.WhiteLine => (nameof(LineModels), nameof(LineModel)),
+            YoloModelKind.Coastline => (nameof(CoastlineModels), nameof(CoastlineModel)),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        PropertyChanged?.Invoke(this, new(choices));
+        PropertyChanged?.Invoke(this, new(selected));
+        RefreshBenchmarkControls();
+    }
+
+    private YoloModelKind PatrolModelKind => UsesWhiteLine ? YoloModelKind.WhiteLine : YoloModelKind.Coastline;
+
+    private (YoloModelKind Kind, string Model, Backend Backend)? SelectedBenchmark(YoloModelKind kind)
+    {
+        var (model, backend) = kind switch
+        {
+            YoloModelKind.Fish => (DetectionModel, DetectionBackend),
+            YoloModelKind.WhiteLine => (LineModel, LineBackend),
+            YoloModelKind.Coastline => (CoastlineModel, LineBackend),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        return model is null ? null : (kind, model, backend);
+    }
+
+    private bool CanBenchmark(YoloModelKind kind) =>
+        benchmarkInProgress is null && CanEditFishing && RunningCount == 0 && SelectedBenchmark(kind) is not null;
+
+    private string? GetBenchmarkResult(YoloModelKind kind)
+    {
+        if (SelectedBenchmark(kind) is not { } selection)
+            return null;
+
+        return benchmarkInProgress == selection ? "测速中…" : benchmarkResults.GetValueOrDefault(selection);
+    }
+
+    private async Task RunBenchmarkAsync(YoloModelKind kind)
+    {
+        if (SelectedBenchmark(kind) is not { } selection)
+            return;
+
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        benchmarkInProgress = selection;
+        RefreshBenchmarkControls();
+        string result;
+        try
+        {
+            result = await Task.Run(() =>
+            {
+                var settings = session.ResolveYolo(selection.Kind, selection.Model, selection.Backend);
+                var median = OnnxModel.Benchmark(settings.Path, settings.Backend, settings.CacheDirectory);
+                return FormattableString.Invariant($"耗时 {median:F1}ms");
+            }).ConfigureAwait(false);
         }
-        if (string.IsNullOrEmpty(selected) || choices.Contains(selected))
-            return choices;
-        if (modelChoices.TryGetValue(folder, out var extended) && extended[^1] == selected)
-            return extended;
-        return modelChoices[folder] = [.. choices, selected];
+        catch (Exception error)
+        {
+            result = $"测速失败：{error.Message.Split('\n')[0].Trim()}";
+        }
+
+        await dispatcher.InvokeAsync(() =>
+        {
+            benchmarkResults[selection] = result;
+            benchmarkInProgress = null;
+            RefreshBenchmarkControls();
+        });
+    }
+
+    private void RefreshBenchmarkControls()
+    {
+        PropertyChanged?.Invoke(this, new(nameof(FishBenchmarkResult)));
+        PropertyChanged?.Invoke(this, new(nameof(PatrolBenchmarkResult)));
+        BenchmarkFishModel.Requery();
+        BenchmarkPatrolModel.Requery();
     }
 
     public IReadOnlyList<FishingField> BiteFields { get; private set; } = [];
@@ -268,11 +367,25 @@ internal sealed partial class WorkbenchViewModel
         NotifyTemplateProperties();
     }
 
-    private void ConfirmTemplateAction(string action)
+    private void ConfirmTemplateSave()
     {
         templateError = null;
-        pendingTemplateAction = action;
+        saveTemplateConfirmationPending = true;
         NotifyTemplateProperties();
+    }
+
+    private void DeleteSelectedFishingTemplate()
+    {
+        var name = SelectedFishingTemplate;
+        if (name is null)
+            return;
+
+        templateError = null;
+        ClearTemplateConfirmation();
+        if (!TemplateDeleteConfirmationPrompt(name))
+            return;
+
+        TemplateAction(() => session.DeleteFishingTemplate(name));
     }
 
     private void SaveFishingTemplateAs()
@@ -281,7 +394,7 @@ internal sealed partial class WorkbenchViewModel
         if (string.IsNullOrWhiteSpace(name))
             return;
 
-        pendingTemplateAction = null;
+        saveTemplateConfirmationPending = false;
         TemplateAction(() => session.SaveFishingTemplate(name, false));
     }
 
@@ -292,7 +405,7 @@ internal sealed partial class WorkbenchViewModel
         if (string.IsNullOrWhiteSpace(name))
             return;
 
-        pendingTemplateAction = null;
+        saveTemplateConfirmationPending = false;
         TemplateAction(() =>
         {
             session.RenameFishingTemplate(oldName, name);
@@ -309,9 +422,17 @@ internal sealed partial class WorkbenchViewModel
         return dialog.ShowDialog() == true ? dialog.TemplateName : null;
     }
 
+    private static bool ShowTemplateDeleteDialog(string name)
+    {
+        var dialog = new CatalogDeleteDialog(name);
+        if (Application.Current?.MainWindow is { } owner)
+            dialog.Owner = owner;
+        return dialog.ShowDialog() == true;
+    }
+
     private void ClearTemplateConfirmation()
     {
-        pendingTemplateAction = null;
+        saveTemplateConfirmationPending = false;
         NotifyTemplateProperties();
     }
 

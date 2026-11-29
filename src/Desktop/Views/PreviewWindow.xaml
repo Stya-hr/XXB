@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:XXB.Desktop.Controls"
         Title="实时检测预览" MinWidth="360" MinHeight="280"
+        CaptionHeight="42" CaptionTitleFontSize="16" ShowMaximizeButton="False"
         ShowActivated="False" ShowInTaskbar="False" WindowStartupLocation="CenterScreen"
         Style="{StaticResource WorkbenchWindowStyle}">
     <controls:WorkbenchWindow.CaptionActions>

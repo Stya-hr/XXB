@@ -37,7 +37,7 @@ public partial class PreviewWindow : WorkbenchWindow
             (PreviewMarker.School, "鱼群框"), (PreviewMarker.Center, "中心点"));
         AddGroup("基准", (PreviewMarker.FindRegion, "找鱼范围"), (PreviewMarker.OcrRegion, "OCR 识别范围"),
             (PreviewMarker.StaminaRegion, "体力范围"), (PreviewMarker.BiteRegion, "咬钩范围"),
-            (PreviewMarker.ReelRegion, "拉线范围"), (PreviewMarker.Feet, "脚下橙点"));
+            (PreviewMarker.ReelRegion, "拉线范围"), (PreviewMarker.Feet, "人物基准点"));
         AddGroup("寻路", (PreviewMarker.Ring, "采样环"), (PreviewMarker.Direction, "方向线"),
             (PreviewMarker.Points, "采样点"), (PreviewMarker.Mask, "掩码叠加"));
         var preferences = session.PreviewPreferences;
