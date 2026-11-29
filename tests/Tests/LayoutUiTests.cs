@@ -1,0 +1,293 @@
+using System.Reflection;
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using XXB.Desktop;
+using XXB.Desktop.Controls;
+using XXB.Desktop.Session;
+using XXB.Desktop.ViewModels;
+using XXB.Windows.Storage;
+
+internal static partial class Program
+{
+    private static void TestLayoutUi()
+    {
+        var root = Path.Combine(AppContext.BaseDirectory, $"layout-ui-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var app = new App();
+            app.InitializeComponent();
+            var store = new PortableStore(Path.Combine(root, "working"));
+            using var session = new WorkingSession(store);
+            var viewModel = new WorkbenchViewModel(session);
+            var window = new MainWindow
+            {
+                DataContext = viewModel,
+                Width = 730,
+                Height = 505
+            };
+            app.MainWindow = window;
+            window.Show();
+            window.UpdateLayout();
+
+            var surface = window.Template.FindName("Surface", window) as RoundedClipBorder;
+            Check(surface?.Clip is RectangleGeometry clip &&
+                clip.RadiusX > 0 &&
+                Math.Abs(clip.Rect.Width - surface.ActualWidth) <= 1 &&
+                Math.Abs(clip.Rect.Height - surface.ActualHeight) <= 1,
+                "main window clips its content to the rounded surface");
+
+            var pageScroll = (ScrollViewer)window.FindName("PageScroll");
+            Check(Math.Abs(window.ActualWidth - window.MinWidth) <= 1,
+                "layout verification uses the minimum main-window width");
+
+            void CheckHorizontalFit(string page)
+            {
+                viewModel.Navigate.Execute(page);
+                window.UpdateLayout();
+                var pageContent = FindVisual<ContentControl>(window,
+                    control => ReferenceEquals(control.Content, viewModel) && control.IsVisible)
+                    ?? throw new InvalidOperationException("Main page content was not rendered.");
+                var overflow = Descendants(pageContent)
+                    .OfType<FrameworkElement>()
+                    .Where(element => element.IsVisible && element.ActualWidth > 0 && element.ActualHeight > 0)
+                    .Where(element => element is TextBlock or ButtonBase or TextBox or ComboBox)
+                    .Select(element => (Element: element, Bounds: element.TranslatePoint(new Point(), pageScroll)))
+                    .Where(item => item.Bounds.X < -1 || item.Bounds.X + item.Element.ActualWidth > pageScroll.ViewportWidth + 1)
+                    .ToArray();
+                Check(overflow.Length == 0,
+                    $"{page} keeps visible labels and controls inside the viewport" +
+                    (overflow.Length == 0 ? "" : $": {string.Join(", ", overflow.Select(item => item.Element.GetType().Name))}"));
+            }
+
+            CheckHorizontalFit("Recognition");
+            var recognitionContent = FindVisual<ContentControl>(window,
+                control => ReferenceEquals(control.Content, viewModel) && control.IsVisible)!;
+            var statisticsGrid = FindVisual<Grid>(recognitionContent, grid => grid.ColumnDefinitions.Count == 3)
+                ?? throw new InvalidOperationException("The statistics two-column grid was not rendered.");
+            var statistics = FindVisual<ContentControl>(statisticsGrid, control =>
+                control.Content is IReadOnlyList<RecognitionCountGroup>)
+                ?? throw new InvalidOperationException("The recognition statistics content was not bound.");
+            var detailExpander = FindVisual<Expander>(statisticsGrid, expander =>
+                AutomationProperties.GetAutomationId(expander) == "RecognitionDetails")
+                ?? throw new InvalidOperationException("The recognition details expander was not rendered.");
+            var runtimeValue = FindVisual<TextBlock>(statisticsGrid, text =>
+                AutomationProperties.GetAutomationId(text) == "RecognitionRuntimeValue");
+            var totalValue = FindVisual<TextBlock>(statisticsGrid, text =>
+                AutomationProperties.GetAutomationId(text) == "RecognitionTotalCountValue");
+            Check(statisticsGrid.ColumnDefinitions[0].ActualWidth > 0 &&
+                statisticsGrid.ColumnDefinitions[2].ActualWidth > statisticsGrid.ColumnDefinitions[0].ActualWidth &&
+                FindVisual<ContentControl>(statisticsGrid, control => ReferenceEquals(control.Content, viewModel.OcrRegion)) is not null &&
+                FindVisual<Button>(statisticsGrid, button => button.Command == viewModel.EditCatalog) is not null &&
+                runtimeValue is { FontSize: >= 20 } && runtimeValue.FontWeight.ToOpenTypeWeight() >= 600 &&
+                totalValue is { FontSize: >= 20 } && totalValue.FontWeight.ToOpenTypeWeight() >= 600 &&
+                detailExpander.IsExpanded &&
+                FindVisual<TextBlock>(recognitionContent, text =>
+                    text.GetBindingExpression(TextBlock.TextProperty)?.ParentBinding.Path?.Path
+                        is nameof(ModuleRow.Status) or nameof(ModuleRow.Phase)) is null &&
+                ReferenceEquals(statistics.Content, viewModel.RecognitionGroups),
+                "statistics keeps the recognition area, emphasizes metrics, and omits page status text");
+
+            CheckHorizontalFit("Settings");
+            var settingsContent = FindVisual<ContentControl>(window,
+                control => ReferenceEquals(control.Content, viewModel) && control.IsVisible)!;
+            var path = FindVisual<TextBlock>(settingsContent, text => text.Text == viewModel.DataDirectory);
+            Check(path is { TextWrapping: TextWrapping.Wrap } &&
+                FindVisual<Button>(settingsContent, button => Equals(button.Content, "导入旧版数据")) is not null &&
+                FindVisual<ToggleSwitch>(settingsContent, control => Equals(control.Content, "管理员启动")) is not null &&
+                FindVisual<Button>(settingsContent, button => AutomationProperties.GetAutomationId(button) == "OpenControls") is null &&
+                FindVisual<TextBlock>(settingsContent, text => text.Text == "控件展示") is null,
+                "settings retains its data and startup controls without the controls showcase");
+            var licenseButton = FindVisual<Button>(settingsContent, button => Equals(button.Content, "查看许可证"));
+            var projectNotice = FindVisual<TextBlock>(settingsContent, text => text.Text.Contains("GPL-3.0-only"));
+            var licensePathNotice = FindVisual<TextBlock>(settingsContent, text => text.Text.Contains("LICENSE.txt"));
+            var fanNotice = FindVisual<TextBlock>(settingsContent, text => text.Text.StartsWith("独立非官方粉丝项目"));
+            Check(licenseButton is null && licensePathNotice is not null &&
+                projectNotice is not null && projectNotice.Text.Contains("免费提供") && fanNotice is not null,
+                "settings shows the free, unofficial project license and packaged license path without a button");
+
+            CheckHorizontalFit("Fishing");
+            const string renamedTemplate = "改名后的模板";
+            var originalTemplate = viewModel.SelectedFishingTemplate!;
+            var savedThreshold = session.ReadFishingTemplate(originalTemplate)!.Detection.Threshold;
+            var templateSelector = FindVisual<ComboBox>(window, box => AutomationProperties.GetName(box) == "钓鱼模板")
+                ?? throw new InvalidOperationException("Fishing template selector was not rendered.");
+            Check(Equals(templateSelector.SelectedItem, originalTemplate), "the original fishing template is initially selected");
+            viewModel.DetectionThreshold = savedThreshold == 73 ? 74 : 73;
+            viewModel.TemplateNamePrompt = _ => renamedTemplate;
+            viewModel.RenameFishingTemplate.Execute(null);
+            window.UpdateLayout();
+            Check(Equals(templateSelector.SelectedItem, renamedTemplate),
+                "confirming a template rename selects the new name in the fishing page");
+            Check(viewModel.DetectionThreshold == savedThreshold && viewModel.TemplateDifferences.Count == 0,
+                "confirming a template rename reapplies its saved settings");
+
+            viewModel.Navigate.Execute("Run");
+            viewModel.SelectedModule = viewModel.Fishing;
+            window.UpdateLayout();
+            var runTemplateSelector = FindVisual<ComboBox>(window, box => AutomationProperties.GetName(box) == "钓鱼模板");
+            Check(Equals(runTemplateSelector?.SelectedItem, renamedTemplate),
+                "the Run page reflects the renamed template");
+            using (var reopened = new WorkingSession(store))
+            {
+                Check(reopened.SelectedFishingTemplate == renamedTemplate &&
+                    reopened.ReadFishingTemplate(originalTemplate) is null &&
+                    reopened.CurrentFishingPreset.Detection.Threshold == savedThreshold,
+                    "the renamed template and applied settings persist across restarts");
+            }
+            viewModel.Navigate.Execute("Fishing");
+            window.UpdateLayout();
+            var fishingTabs = FindVisual<TabControl>(window, tabs => tabs.Items.Count == 6)
+                ?? throw new InvalidOperationException("Fishing tabs were not rendered.");
+            var seekIndex = fishingTabs.Items
+                .Cast<TabItem>()
+                .Select((item, index) => (item.Header, index))
+                .Single(item => Equals(item.Header, "寻路"))
+                .index;
+            fishingTabs.SetCurrentValue(Selector.SelectedIndexProperty, seekIndex);
+            window.UpdateLayout();
+            Check(FindVisual<ToggleSwitch>(fishingTabs,
+                    control => AutomationProperties.GetAutomationId(control) == "PatrolTestSwitch") is null &&
+                FindVisual<Label>(fishingTabs, label => Equals(label.Content, "寻路方法")) is not null,
+                "the standalone patrol test is removed while pathfinding settings remain");
+
+            var castIndex = fishingTabs.Items
+                .Cast<TabItem>()
+                .Select((item, index) => (item.Header, index))
+                .Single(item => Equals(item.Header, "抛竿"))
+                .index;
+            fishingTabs.SetCurrentValue(Selector.SelectedIndexProperty, castIndex);
+            window.UpdateLayout();
+            var correction = FindVisual<Button>(fishingTabs,
+                button => AutomationProperties.GetAutomationId(button) == "DragCorrectionAction" &&
+                    Equals(button.Content, "拖动修正"));
+            var apply = FindVisual<Button>(fishingTabs,
+                button => AutomationProperties.GetAutomationId(button) == "ApplyDragCorrection");
+            Check(correction is { IsVisible: true } && apply is { IsVisible: true },
+                "drag correction and apply actions are visible on the Cast page");
+
+            var sourceField = typeof(WorkingSession).GetField("calibrationSource",
+                BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("Calibration cancellation state was not found.");
+            using var source = new CancellationTokenSource();
+            sourceField.SetValue(session, source);
+            typeof(WorkbenchViewModel).GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(viewModel, null);
+            window.UpdateLayout();
+            Check(viewModel.ToggleCalibration.CanExecute(null) &&
+                viewModel.CalibrationLabel == "取消拖动修正" &&
+                correction?.Content as string == "取消拖动修正",
+                "running drag correction remains cancellable from the Cast page");
+            viewModel.ToggleCalibration.Execute(null);
+            Check(source.IsCancellationRequested,
+                "the active drag correction action cancels its session token");
+            sourceField.SetValue(session, null);
+
+            TestRecognitionStatisticsPresentation();
+            window.Close();
+            app.Shutdown();
+            Console.WriteLine("PASS minimum-width statistics/settings layouts and fishing control placement");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void TestRecognitionStatisticsPresentation()
+    {
+        var viewModel = new WorkbenchViewModel(new PreviewSession());
+        viewModel.Navigate.Execute("Recognition");
+        var window = new MainWindow { DataContext = viewModel, Width = 900, Height = 600 };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var page = FindVisual<ContentControl>(window, control =>
+                ReferenceEquals(control.Content, viewModel) && control.IsVisible)
+                ?? throw new InvalidOperationException("The recognition statistics page was not rendered.");
+            var details = FindVisual<Expander>(page, expander =>
+                AutomationProperties.GetAutomationId(expander) == "RecognitionDetails")
+                ?? throw new InvalidOperationException("The recognition details expander was not rendered.");
+            var groups = FindVisual<ItemsControl>(details, control =>
+                AutomationProperties.GetAutomationId(control) == "RecognitionCounts")
+                ?? throw new InvalidOperationException("The recognition groups were not rendered.");
+            var habitats = Descendants(groups).OfType<Expander>().ToArray();
+            var river = habitats.Single(expander =>
+                expander.DataContext is RecognitionCountGroup group && group.Habitat == "河流");
+            var coast = habitats.Single(expander =>
+                expander.DataContext is RecognitionCountGroup group && group.Habitat == "海岸");
+            var riverTotal = FindVisual<TextBlock>(river, text =>
+                AutomationProperties.GetAutomationId(text) == "RecognitionHabitatTotal")
+                ?? throw new InvalidOperationException("The river total was not rendered.");
+            var coastTotal = FindVisual<TextBlock>(coast, text =>
+                AutomationProperties.GetAutomationId(text) == "RecognitionHabitatTotal")
+                ?? throw new InvalidOperationException("The coast total was not rendered.");
+            var riverFish = FindVisual<TextBlock>(river, text => text.Text == "溪鱼")
+                ?? throw new InvalidOperationException("The river creature row was not rendered.");
+            var coastFish = FindVisual<TextBlock>(coast, text => text.Text == "银鳍鱼")
+                ?? throw new InvalidOperationException("The coast creature row was not rendered.");
+            var runtimeValue = FindVisual<TextBlock>(page, text =>
+                AutomationProperties.GetAutomationId(text) == "RecognitionRuntimeValue")
+                ?? throw new InvalidOperationException("The recognition runtime was not rendered.");
+            var totalValue = FindVisual<TextBlock>(page, text =>
+                AutomationProperties.GetAutomationId(text) == "RecognitionTotalCountValue")
+                ?? throw new InvalidOperationException("The recognition total was not rendered.");
+
+            Check(details.IsExpanded && river.IsExpanded && coast.IsExpanded &&
+                riverTotal.Text == "8" && coastTotal.Text == "4" && viewModel.RecognitionTotalCount == 12,
+                "recognition details and habitat groups start expanded and show summed habitat counts");
+            window.Width = window.MinWidth;
+            window.Height = window.MinHeight;
+            window.UpdateLayout();
+            var pageScroll = (ScrollViewer)window.FindName("PageScroll");
+            var overflow = Descendants(page)
+                .OfType<FrameworkElement>()
+                .Where(element => element.IsVisible && element.ActualWidth > 0 && element.ActualHeight > 0)
+                .Where(element => element is TextBlock or ButtonBase or TextBox or ComboBox)
+                .Select(element => (Element: element, Bounds: element.TranslatePoint(new Point(), pageScroll)))
+                .Where(item => item.Bounds.X < -1 ||
+                    item.Bounds.X + item.Element.ActualWidth > pageScroll.ViewportWidth + 1)
+                .ToArray();
+            Check(overflow.Length == 0, "habitat labels and totals fit the minimum-width statistics page");
+
+            river.IsExpanded = false;
+            window.UpdateLayout();
+            Check(details.IsExpanded && !riverFish.IsVisible && coast.IsExpanded && coastFish.IsVisible,
+                "collapsing one habitat leaves the other habitat and details section open");
+            river.IsExpanded = true;
+            window.UpdateLayout();
+            details.IsExpanded = false;
+            window.UpdateLayout();
+            Check(!details.IsExpanded && river.IsExpanded && !riverFish.IsVisible,
+                "collapsing the details section preserves each habitat's independent state");
+            Check(runtimeValue.IsVisible && totalValue.IsVisible,
+                "runtime and total metrics remain visible while details are collapsed");
+            details.IsExpanded = true;
+            window.UpdateLayout();
+            Check(riverFish.IsVisible,
+                "reopening the details section restores the still-expanded habitat records");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var index = 0; index < count; index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            yield return child;
+            foreach (var descendant in Descendants(child))
+                yield return descendant;
+        }
+    }
+}

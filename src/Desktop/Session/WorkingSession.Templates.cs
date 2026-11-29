@@ -1,0 +1,234 @@
+using System.IO;
+using System.Text.Json;
+using XXB.Core.Abstractions;
+using XXB.Core.Fishing;
+using XXB.Windows.Storage;
+
+namespace XXB.Desktop.Session;
+
+internal sealed partial class WorkingSession
+{
+    private sealed record FishingTemplateEntry(string Name, JsonElement? Legacy, FishingPreset? Preset);
+    private const int BuiltinPresetVersion = 1;
+    private const string DefaultFishingTemplateName = "海钓";
+
+    private void InitializeFishingTemplates(bool migrateSettings, bool firstRun)
+    {
+        var migrateTemplates = false;
+        var savedTemplates = settings.Templates ?? store.Read<JsonElement?>("config/legacy-templates.json");
+        if (savedTemplates is { } document)
+            SetFishingTemplates(ReadFishingTemplates(document, out migrateTemplates));
+        var version = ReadBuiltinVersion(settings.Templates);
+        var addBuiltins = version < BuiltinPresetVersion;
+        if (addBuiltins)
+            SetFishingTemplates(templates.Concat(CreateBuiltinPresets())
+                .DistinctBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToArray());
+
+        var selected = ResolveFishingTemplate(templates, SelectedFishingTemplate);
+        if (!addBuiltins && !migrateSettings && !migrateTemplates && selected == SelectedFishingTemplate)
+            return;
+
+        var candidate = settings with
+        {
+            Templates = WriteFishingTemplates(templates, Math.Max(version, BuiltinPresetVersion)),
+            SelectedFishingTemplate = selected
+        };
+        if (firstRun && savedTemplates is null && selected is not null && ReadFishingTemplate(selected) is { } preset)
+            candidate = WithFishingPreset(candidate, preset);
+        settings = candidate;
+        store.Write(SettingsFile, candidate);
+    }
+
+    private static string? ResolveFishingTemplate(IReadOnlyList<FishingTemplateEntry> entries, string? selected) =>
+        entries.FirstOrDefault(item => string.Equals(item.Name, selected, StringComparison.OrdinalIgnoreCase))?.Name ??
+        entries.FirstOrDefault(item => string.Equals(item.Name, DefaultFishingTemplateName, StringComparison.OrdinalIgnoreCase))?.Name ??
+        entries.FirstOrDefault()?.Name;
+
+    private static FishingTemplateEntry[] CreateBuiltinPresets()
+    {
+        // Use the shipped legacy presets, independent of the user's current settings.
+        var lake = new FishingOptions
+        {
+            RightEnd = 70,
+            MouseScaleX = 3.2,
+            Find = new(TurnSpeed: 1500) { GeneralRegion = new(0, 108, 1920, 972) },
+            WhiteLine = new(OuterRadius: 531, RadiusGrowth: 182, FeetGap: 58, MinimumPoints: 86,
+                MaximumHalfWidth: 35, TopComponents: 2, ResumeTo: 170),
+            ReelVision = new() { BiteRegion = new(206, 123, 1531, 724) },
+            CastMotion = new(DragSpeed: 800, HoldMilliseconds: 120),
+            Coastline = new(TurnSpeed: 4500)
+        };
+        var sea = lake with
+        {
+            PatrolMethod = PatrolMethod.Coastline,
+            Find = lake.Find with { PatrolRegion = new(589, 211, 796, 469) },
+            ReelVision = lake.ReelVision with { TensionRegion = new(400, 300, 1131, 350), SegmentPixels = 4 },
+            Coastline = new(TargetX: 43, DockRight: 2.3, DockForward: 2.3, DockCooldown: 0,
+                TurnSpeed: 1400, MinimumTurnSpeed: 900)
+        };
+        var line = Settings.Default.Line with { Model = "baixain.onnx" };
+        return
+        [
+            new(DefaultFishingTemplateName, null, new(sea, Settings.Default.Fish with { Model = "best.onnx" }, line, false, KeepInferenceDevices: true)),
+            new("湖钓", null, new(lake, Settings.Default.Fish with { Model = "best_640.onnx" }, line, false, KeepInferenceDevices: true))
+        ];
+    }
+
+    private static int ReadBuiltinVersion(JsonElement? document) =>
+        document is { ValueKind: JsonValueKind.Object } value &&
+        value.TryGetProperty("builtinPresetVersion", out var version) &&
+        version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out var number) ? number : 0;
+
+    public FishingPreset CurrentFishingPreset => new(FishingOptions, settings.Fish, settings.Line, BackgroundReel, Region);
+
+    public FishingPreset? ReadFishingTemplate(string name)
+    {
+        var template = templates.FirstOrDefault(item => item.Name == name);
+        if (template?.Preset is { } preset)
+            return preset.KeepInferenceDevices
+                ? preset with
+                {
+                    Detection = preset.Detection with { Backend = settings.Fish.Backend },
+                    Line = preset.Line with { Backend = settings.Line.Backend }
+                }
+                : preset;
+        if (template?.Legacy is not { } legacy)
+            return null;
+        var imported = ApplyLegacyParameters(settings, new LegacyFishingTemplate(name, legacy));
+        return new(imported.Fishing!, imported.Fish, imported.Line, imported.BackgroundReel, imported.Region);
+    }
+
+    public void ApplyFishingTemplate(string name)
+    {
+        CheckFishingTemplateEditable();
+        var preset = ReadFishingTemplate(name) ?? throw new InvalidOperationException("找不到所选模板。");
+        var candidate = WithFishingPreset(settings with { SelectedFishingTemplate = name }, preset);
+        store.Write(SettingsFile, candidate);
+        settings = candidate;
+        Log(LogLevel.Normal, "钓鱼", $"已应用模板「{name}」");
+        Notify();
+    }
+
+    private static Settings WithFishingPreset(Settings settings, FishingPreset preset) =>
+        settings with
+        {
+            Fishing = preset.Options,
+            Fish = preset.Detection,
+            Line = preset.Line,
+            BackgroundReel = preset.BackgroundReel,
+            Region = preset.Recognition ?? settings.Region
+        };
+
+    public void SaveFishingTemplate(string name, bool overwrite)
+    {
+        CheckFishingTemplateEditable();
+        name = ValidateTemplateName(name);
+        var existing = templates.FirstOrDefault(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase));
+        var preset = CurrentFishingPreset with { Recognition = null };
+        if (overwrite)
+        {
+            if (existing is null)
+                throw new InvalidOperationException("找不到要覆盖的模板。");
+            CommitFishingTemplates(templates.Select(item => item == existing ? item with { Preset = preset } : item).ToArray(),
+                SelectedFishingTemplate);
+        }
+        else
+        {
+            if (existing is not null)
+                throw new InvalidOperationException("已有同名模板。");
+            CommitFishingTemplates([.. templates, new(name, null, preset)], name);
+        }
+    }
+
+    public void RenameFishingTemplate(string name, string newName)
+    {
+        CheckFishingTemplateEditable();
+        newName = ValidateTemplateName(newName);
+        var preset = ReadFishingTemplate(name) ?? throw new InvalidOperationException("找不到要改名的模板。");
+        if (FishingTemplates.Any(item => item != name && string.Equals(item, newName, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("已有同名模板。");
+        CommitFishingTemplates(templates.Select(item => item.Name == name ? item with { Name = newName } : item).ToArray(),
+            newName, preset);
+    }
+
+    public void DeleteFishingTemplate(string name)
+    {
+        CheckFishingTemplateEditable();
+        if (!FishingTemplates.Contains(name))
+            throw new InvalidOperationException("找不到要删除的模板。");
+        CommitFishingTemplates(templates.Where(item => item.Name != name).ToArray(), SelectedFishingTemplate);
+    }
+
+    private void CheckFishingTemplateEditable()
+    {
+        if (running.ContainsKey(ModuleId.Fishing) || CalibrationRunning)
+            throw new InvalidOperationException("请先停止钓鱼或校准。");
+    }
+
+    private static string ValidateTemplateName(string name)
+    {
+        name = name.Trim();
+        if (name.Length is 0 or > 60 || name.Any(char.IsControl))
+            throw new InvalidOperationException("模板名称须为 1 至 60 个字符。");
+        return name;
+    }
+
+    private void CommitFishingTemplates(IReadOnlyList<FishingTemplateEntry> updated, string? selected, FishingPreset? preset = null)
+    {
+        var candidate = settings with
+        {
+            Templates = WriteFishingTemplates(updated, ReadBuiltinVersion(settings.Templates)),
+            SelectedFishingTemplate = ResolveFishingTemplate(updated, selected)
+        };
+        if (preset is not null)
+            candidate = WithFishingPreset(candidate, preset);
+        store.Write(SettingsFile, candidate);
+        settings = candidate;
+        SetFishingTemplates(updated);
+        if (preset is not null)
+            Log(LogLevel.Normal, "钓鱼", $"已应用模板「{candidate.SelectedFishingTemplate}」");
+        Notify();
+    }
+
+    private void SetFishingTemplates(IReadOnlyList<FishingTemplateEntry> updated)
+    {
+        templates = updated;
+        FishingTemplates = updated.Select(item => item.Name).ToArray();
+    }
+
+    private static IReadOnlyList<FishingTemplateEntry> ReadFishingTemplates(JsonElement document, out bool migrated)
+    {
+        migrated = false;
+        var entries = new List<FishingTemplateEntry>();
+        foreach (var item in LegacyFishingTemplate.Read(document))
+        {
+            FishingPreset? preset = null;
+            if (item.Values.TryGetProperty("csharpPreset", out var value) && value.Deserialize<FishingPreset>() is { } restored)
+            {
+                if (restored.Options is null || restored.Detection is null || restored.Line is null)
+                    throw new InvalidDataException("钓鱼模板缺少参数。");
+                var options = FishingRegionMigration.Restore(restored.Options, value.GetProperty("Options"), out var migratedPreset);
+                var recognition = restored.Recognition?.Normalize();
+                migrated |= migratedPreset || recognition != restored.Recognition;
+                preset = restored with { Options = options, Recognition = recognition };
+            }
+            entries.Add(new(item.Name, item.Values, preset));
+        }
+        return entries;
+    }
+
+    private static JsonElement WriteFishingTemplates(IReadOnlyList<FishingTemplateEntry> values, int builtinPresetVersion)
+    {
+        var entries = values.Select(item =>
+        {
+            var parameters = item.Legacy is { } legacy
+                ? legacy.EnumerateObject().Where(property => property.Name != "csharpPreset")
+                    .ToDictionary(property => property.Name, property => property.Value)
+                : new Dictionary<string, JsonElement>();
+            if (item.Preset is { } preset)
+                parameters["csharpPreset"] = JsonSerializer.SerializeToElement(preset);
+            return new { name = item.Name, @params = parameters };
+        });
+        return JsonSerializer.SerializeToElement(new { templates = entries, builtinPresetVersion });
+    }
+}

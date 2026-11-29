@@ -1,0 +1,650 @@
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Threading;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using XXB.Core.Fishing;
+using XXB.Desktop.Session;
+using XXB.Desktop.Themes;
+
+namespace XXB.Desktop.ViewModels;
+
+internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
+{
+    private readonly IWorkbenchSession session;
+    private readonly UiCommand stopAll;
+    private string page = "Run";
+    private int debugTab;
+    private ModuleRow? selectedModule;
+    private string? catalogError;
+    private long? recognitionStartedTimestamp;
+    private TimeSpan? recognitionAccumulatedDuration;
+    private bool recognitionWasRunning;
+    private readonly DispatcherTimer runtimeTimer;
+    private readonly DispatcherTimer logTimer;
+    private readonly object pendingLogsLock = new();
+    private readonly Queue<LogEntry> pendingLogs = [];
+    private readonly LogRowCollection logRows = new();
+    private long lastLogSequence;
+    private int logViewActive;
+
+    public WorkbenchViewModel(IWorkbenchSession session)
+    {
+        this.session = session;
+        Logs = new ReadOnlyObservableCollection<LogRow>(logRows);
+        Navigate = new UiCommand(value =>
+        {
+            if (value is string destination && Page != destination)
+            {
+                CancelRegionEdits();
+                Page = destination;
+                UpdateLogViewActivation();
+                Refresh();
+            }
+        });
+        Fishing = new ModuleRow(this, session, ModuleId.Fishing, "钓鱼", "\uE7FC");
+        Recognition = new ModuleRow(this, session, ModuleId.Recognition, "获取统计", "\uE8A1");
+        Modules = [Fishing, Recognition];
+        SelectedModule = Fishing;
+        runtimeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        runtimeTimer.Tick += (_, _) => Recognition.Refresh();
+        logTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        logTimer.Tick += (_, _) => FlushPendingLogs();
+        stopAll = new UiCommand(_ => session.StopAll(), () => !CanSelectTarget);
+        ToggleCalibration = new UiCommand(_ => session.SetCalibration(!session.CalibrationRunning),
+            () => session.CalibrationRunning || session.SupportsCalibration && !session.SafeMode && !Fishing.IsRunning);
+        ApplyCalibration = new UiCommand(_ => session.ApplyCalibration(),
+            () => session.CanApplyCalibration && !Fishing.IsRunning);
+        TogglePreview = new UiCommand(_ => session.SetPreview(!session.PreviewVisible));
+        PickPreviewRegion = new UiCommand(parameter =>
+        {
+            if (parameter is RecognitionRegion kind && session.CanEditRegion(kind))
+            {
+                CancelRegionEdits();
+                PreviewRegionRequested?.Invoke(kind);
+            }
+        });
+        RefreshTargets = new UiCommand(_ => session.RefreshTargets(), () => CanSelectTarget);
+        ImportLegacy = new UiCommand(_ =>
+        {
+            var dialog = new OpenFolderDialog { Title = "选择旧版软件目录" };
+            if (dialog.ShowDialog() == true)
+                session.ImportLegacy(dialog.FolderName);
+        }, () => CanSelectTarget);
+        OpenLogDirectory = new UiCommand(_ => session.OpenLogDirectory());
+        SaveAsFishingTemplate = new UiCommand(_ => SaveFishingTemplateAs(), () => CanEditPatrolMethod);
+        RenameFishingTemplate = new UiCommand(_ => RenameSelectedFishingTemplate(), HasEditableTemplate);
+        SaveFishingTemplate = new UiCommand(_ => ConfirmTemplateAction("保存"), HasEditableTemplate);
+        DeleteFishingTemplate = new UiCommand(_ => ConfirmTemplateAction("删除"), HasEditableTemplate);
+        CancelTemplateChange = new UiCommand(_ => ClearTemplateConfirmation());
+        CommitTemplateChange = new UiCommand(_ =>
+        {
+            var name = SelectedFishingTemplate!;
+            var action = pendingTemplateAction;
+            ClearTemplateConfirmation();
+            TemplateAction(() =>
+            {
+                if (action == "删除")
+                    session.DeleteFishingTemplate(name);
+                else
+                    session.SaveFishingTemplate(name, true);
+            });
+        }, () => HasEditableTemplate() && pendingTemplateAction is not null);
+        EditCatalog = new UiCommand(_ =>
+        {
+            catalogError = null;
+            try
+            {
+                var editor = new Views.CatalogEditor(session) { Owner = Application.Current.MainWindow };
+                editor.ShowDialog();
+            }
+            catch (Exception error)
+            {
+                catalogError = $"无法打开目录：{error.Message}";
+            }
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CatalogError)));
+        }, () => session.HasCatalogEditor && !Recognition.IsRunning);
+        AlignFields =
+        [
+            Field("左侧到位区起点", 0, 99, o => o.LeftStart, (o, x) => o with { LeftStart = Math.Min(x, o.LeftEnd) }, "%"),
+            Field("左侧到位区终点", 0, 99, o => o.LeftEnd, (o, x) => o with { LeftEnd = Math.Clamp(x, o.LeftStart, o.RightStart) }, "%"),
+            Field("右侧到位区起点", 0, 100, o => o.RightStart, (o, x) => o with { RightStart = Math.Clamp(x, o.LeftEnd, o.RightEnd) }, "%"),
+            Field("右侧到位区终点", 0, 100, o => o.RightEnd, (o, x) => o with { RightEnd = Math.Max(x, o.RightStart) }, "%")
+        ];
+        LeftAlignment = new("左侧到位区", AlignFields[0], AlignFields[1], "%");
+        RightAlignment = new("右侧到位区", AlignFields[2], AlignFields[3], "%");
+        CastFields =
+        [
+            Field("短按后对准等待", 0, 15000, o => (int)Math.Round(o.RangeDwell * 1000), (o, x) => o with { RangeDwell = x / 1000d }, "ms"),
+            Field("抛竿按住保护", 50, 15000, o => (int)Math.Round(o.FloatTimeout * 1000), (o, x) => o with { FloatTimeout = x / 1000d }, "ms"),
+            Field("短按 W 时长", 20, 1000, o => o.ForwardMilliseconds, (o, x) => o with { ForwardMilliseconds = x }, "ms"),
+            Field("拖动修正系数 X", 10, 2000, o => (int)Math.Round(o.MouseScaleX * 100), (o, x) => o with { MouseScaleX = x / 100d }),
+            Field("拖动修正系数 Y", 10, 2000, o => (int)Math.Round(o.MouseScaleY * 100), (o, x) => o with { MouseScaleY = x / 100d }),
+            CastField("拖漂移动速度", 500, 5000, o => o.DragSpeed, (o, x) => o with { DragSpeed = x }, "px/s"),
+            CastField("拖动到位阈值", 10, 200, o => o.Arrival, (o, x) => o with { Arrival = x }),
+            CastField("拖漂到位停留", 0, 1500, o => o.HoldMilliseconds, (o, x) => o with { HoldMilliseconds = x }, "ms")
+        ];
+        DetectionFields =
+        [
+            Field("正常鱼漂（id1）", 5, 95, o => o.FloatThreshold, (o, x) => o with { FloatThreshold = x }, "%"),
+            Field("失败鱼漂（id2）", 5, 95, o => o.AlternateFloatThreshold, (o, x) => o with { AlternateFloatThreshold = x }, "%"),
+            FindField("IOU 阈值", 10, 90, o => o.OverlapThreshold, (o, x) => o with { OverlapThreshold = x }, "%")
+        ];
+        FindFields =
+        [
+            FindField("无鱼等待", 0, 30, o => o.WaitSeconds, (o, x) => o with { WaitSeconds = x }, "s"),
+            FindField("转视角速度", 500, 5000, o => o.TurnSpeed, (o, x) => o with { TurnSpeed = x }, "px/s"),
+            .. RegionFields("寻路找鱼", RecognitionRegion.PatrolFind),
+            .. RegionFields("其他阶段找鱼", RecognitionRegion.GeneralFind)
+        ];
+        CommonFields =
+        [
+            Field("X", 0, 1919, o => o.WhiteLine.FeetX, (o, x) => o with { WhiteLine = o.WhiteLine with { FeetX = x } }),
+            Field("Y", 0, 1079, o => o.WhiteLine.FeetY, (o, x) => o with { WhiteLine = o.WhiteLine with { FeetY = x } })
+        ];
+        WhiteLineFields =
+        [
+            Field("丢线转向量", 1, 500, o => o.LineTurn, (o, x) => o with { LineTurn = x }),
+            Field("采集扇区角度", 90, 180, o => o.WhiteLine.Arc, (o, x) => o with { WhiteLine = o.WhiteLine with { Arc = x } }, "°"),
+            Field("检测环内径", 10, 120, o => o.WhiteLine.InnerRadius, (o, x) => o with { WhiteLine = o.WhiteLine with { InnerRadius = Math.Min(x, o.WhiteLine.OuterRadius) } }),
+            Field("检测环外径", 80, 800, o => o.WhiteLine.OuterRadius, (o, x) => o with { WhiteLine = o.WhiteLine with { OuterRadius = Math.Max(x, o.WhiteLine.InnerRadius) } }),
+            Field("最少白点", 5, 150, o => o.WhiteLine.MinimumPoints, (o, x) => o with { WhiteLine = o.WhiteLine with { MinimumPoints = x } }),
+            Field("范围扩张", 0, 600, o => o.WhiteLine.RadiusGrowth, (o, x) => o with { WhiteLine = o.WhiteLine with { RadiusGrowth = x } }),
+            Field("厚度过滤", 0, 300, o => o.WhiteLine.MaximumHalfWidth, (o, x) => o with { WhiteLine = o.WhiteLine with { MaximumHalfWidth = x } }),
+            Field("保留前 K 大块", 0, 20, o => o.WhiteLine.TopComponents, (o, x) => o with { WhiteLine = o.WhiteLine with { TopComponents = x } }),
+            Field("脚下安全距离", 0, 120, o => o.WhiteLine.FeetGap, (o, x) => o with { WhiteLine = o.WhiteLine with { FeetGap = x } }),
+            Field("最小径向跨度", 0, 400, o => o.WhiteLine.MinimumRadialSpan, (o, x) => o with { WhiteLine = o.WhiteLine with { MinimumRadialSpan = x } }),
+            Field("恢复行走角度 起", 0, 180, o => o.WhiteLine.ResumeFrom, (o, x) => o with { WhiteLine = o.WhiteLine with { ResumeFrom = Math.Min(x, o.WhiteLine.ResumeTo) } }, "°"),
+            Field("恢复行走角度 止", 0, 180, o => o.WhiteLine.ResumeTo, (o, x) => o with { WhiteLine = o.WhiteLine with { ResumeTo = Math.Max(x, o.WhiteLine.ResumeFrom) } }, "°")
+        ];
+        DetectionRing = new("检测环（内径-外径）", WhiteLineFields[2], WhiteLineFields[3], "px");
+        ResumeAngle = new("恢复行走角度", WhiteLineFields[10], WhiteLineFields[11], "°");
+        CoastlineFields =
+        [
+            Field("实例置信度", 5, 95, o => o.Coastline.Confidence, (o, x) => o with { Coastline = o.Coastline with { Confidence = x } }, "%"),
+            Field("掩码阈值", 5, 95, o => o.Coastline.MaskThreshold, (o, x) => o with { Coastline = o.Coastline with { MaskThreshold = x } }, "%"),
+            Field("面海目标 X", 20, 80, o => o.Coastline.TargetX, (o, x) => o with { Coastline = o.Coastline with { TargetX = x } }, "%"),
+            Field("海岸转向速度", 200, 8000, o => o.Coastline.TurnSpeed, (o, x) => o with { Coastline = o.Coastline with { TurnSpeed = x } }, "px/s"),
+            Field("海岸最小转向速度", 200, 8000, o => o.Coastline.MinimumTurnSpeed, (o, x) => o with { Coastline = o.Coastline with { MinimumTurnSpeed = x } }, "px/s"),
+            Field("目标岸距", 40, 350, o => o.Coastline.ShoreGap, (o, x) => o with { Coastline = o.Coastline with { ShoreGap = x } }),
+            CoastTime("后退", o => o.DockBack, (o, x) => o with { DockBack = x }, "S"),
+            CoastTime("右移", o => o.DockRight, (o, x) => o with { DockRight = x }, "D"),
+            CoastTime("前进", o => o.DockForward, (o, x) => o with { DockForward = x }, "W"),
+            CoastTime("动作结束后等待", o => o.DockCooldown, (o, x) => o with { DockCooldown = x }),
+            Field("触发确认帧数", 1, 60, o => o.Coastline.DockConfirm, (o, x) => o with { Coastline = o.Coastline with { DockConfirm = x } })
+        ];
+        InitializeVisionFields();
+        InitializeFishingLayout();
+        session.Changed += (_, _) => Refresh();
+        session.LogAdded += OnLogAdded;
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public string Page { get => page; private set => page = value; }
+    public ICommand Navigate { get; }
+    public UiCommand OpenLogDirectory { get; }
+    public ICommand StopAll => stopAll;
+    public ICommand TogglePreview { get; }
+    public ICommand PickPreviewRegion { get; }
+    internal event Action<RecognitionRegion>? PreviewRegionRequested;
+    public UiCommand ToggleCalibration { get; }
+    public UiCommand ApplyCalibration { get; }
+    public bool SupportsCalibration => session.SupportsCalibration;
+    public string CalibrationLabel => session.CalibrationRunning ? "取消拖动修正" : "拖动修正";
+    public string CalibrationStatus => session.CalibrationStatus;
+    public UiCommand RefreshTargets { get; }
+    public UiCommand ImportLegacy { get; }
+    public UiCommand EditCatalog { get; }
+    public string? CatalogError => catalogError;
+    public ModuleRow Fishing { get; }
+    public ModuleRow Recognition { get; }
+    public IReadOnlyList<ModuleRow> Modules { get; }
+    public ModuleRow? SelectedModule
+    {
+        get => selectedModule;
+        set
+        {
+            if (value is null || value == selectedModule)
+                return;
+            selectedModule = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SelectedModule)));
+        }
+    }
+    public IReadOnlyList<WindowTarget> Targets => session.Targets;
+    public WindowTarget Target { get => session.Target; set => session.SelectTarget(value); }
+    public int RunningCount => Modules.Count(module => module.IsRunning);
+    public string RecognitionRuntime => FormatRuntime(recognitionStartedTimestamp is { } started
+        ? (recognitionAccumulatedDuration ?? TimeSpan.Zero) + Stopwatch.GetElapsedTime(started)
+        : recognitionAccumulatedDuration);
+    public int RecognitionTotalCount => RecognitionGroups.Sum(group => group.Counts.Sum(count => count.Count));
+    public bool CanSelectTarget => RunningCount == 0 && CanEditFishing;
+    public string TargetStatus => CanSelectTarget ? "" : "运行期间锁定";
+    public bool SafeMode { get => session.SafeMode; set => session.SetSafeMode(value); }
+    public bool RunAsAdministrator { get => session.RunAsAdministrator; set => session.SetRunAsAdministrator(value); }
+    public IReadOnlyList<ThemeModeChoice> ThemeModeChoices => ThemeManager.Choices;
+    public string ThemeModeKey
+    {
+        get => session.ThemeModeKey;
+        set
+        {
+            if (!ThemeManager.IsKnownKey(value) || session.ThemeModeKey == value)
+                return;
+
+            session.SetThemeModeKey(value);
+            ThemeManager.Apply(session.ThemeModeKey);
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ThemeModeKey)));
+        }
+    }
+    public IReadOnlyList<AccentThemeChoice> AccentThemeChoices => AccentThemeManager.Choices;
+    public string AccentThemeKey
+    {
+        get => session.AccentThemeKey;
+        set
+        {
+            if (!AccentThemeManager.IsKnownKey(value) || session.AccentThemeKey == value)
+                return;
+
+            session.SetAccentThemeKey(value);
+            AccentThemeManager.Apply(session.AccentThemeKey);
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(AccentThemeKey)));
+        }
+    }
+    public bool PreviewVisible => session.PreviewVisible;
+    internal IWorkbenchSession Session => session;
+    public string DataDirectory => session.DataDirectory;
+    public string LogDirectory => session.LogDirectory;
+    public bool LogCleanupEnabled
+    {
+        get => session.LogCleanupEnabled;
+        set => session.SetLogCleanupEnabled(value);
+    }
+    public int LogRetentionDays
+    {
+        get => session.LogRetentionDays;
+        set => session.SetLogRetentionDays(value);
+    }
+    public string LogCleanupStatus
+    {
+        get
+        {
+            if (!session.LogCleanupEnabled)
+                return "定期清理已关闭";
+
+            return $"保留最近 {session.LogRetentionDays} 天的日志，启动时清理更早的文件";
+        }
+    }
+    public bool BackgroundReel { get => session.BackgroundReel; set => session.SetBackgroundReel(value); }
+    public int RoiX { get => session.Region.X; set => session.SetRegion(session.Region with { X = value }); }
+    public int RoiY { get => session.Region.Y; set => session.SetRegion(session.Region with { Y = value }); }
+    public int RoiWidth { get => session.Region.Width; set => session.SetRegion(session.Region with { Width = value }); }
+    public int RoiHeight { get => session.Region.Height; set => session.SetRegion(session.Region with { Height = value }); }
+    public bool CanEditRecognitionRegion => session.CanEditRegion(RecognitionRegion.Ocr);
+    public bool CanEditFishing => !session.CalibrationRunning;
+    public bool CanEditPatrolMethod => CanEditFishing && !Fishing.IsRunning;
+    public IReadOnlyList<string> PatrolMethods { get; } = ["白线绕行", "海岸环行"];
+    public int PatrolMethodIndex { get => (int)session.PatrolMethod; set { if (value is 0 or 1) session.SetPatrolMethod((PatrolMethod)value); } }
+    public bool UsesWhiteLine => session.PatrolMethod == PatrolMethod.WhiteLine;
+    public IReadOnlyList<FishingField> AlignFields { get; }
+    public IReadOnlyList<FishingField> CastFields { get; }
+    public IReadOnlyList<FishingField> DetectionFields { get; }
+    public IReadOnlyList<FishingField> FindFields { get; }
+    public IReadOnlyList<FishingField> CommonFields { get; }
+    public IReadOnlyList<FishingField> WhiteLineFields { get; }
+    public IReadOnlyList<FishingField> CoastlineFields { get; }
+    public bool AutoPatrol { get => session.FishingOptions.AutoPatrol; set => session.SetFishingOptions(session.FishingOptions with { AutoPatrol = value }); }
+    public bool AutoFind { get => session.FishingOptions.AutoFind; set => session.SetFishingOptions(session.FishingOptions with { AutoFind = value }); }
+    public bool AutoCast { get => session.FishingOptions.Cast; set => session.SetFishingOptions(session.FishingOptions with { Cast = value }); }
+    public bool AutoReel { get => session.FishingOptions.Reel; set => session.SetFishingOptions(session.FishingOptions with { Reel = value }); }
+    public bool RefillStamina { get => session.FishingOptions.Stamina; set => session.SetFishingOptions(session.FishingOptions with { Stamina = value }); }
+    public IReadOnlyList<string> FishingTemplates => session.FishingTemplates;
+    public string PreviewLabel => PreviewVisible ? "关闭预览" : "打开预览";
+    public int DebugTab
+    {
+        get => debugTab;
+        set
+        {
+            if (debugTab == value)
+                return;
+            debugTab = value;
+            UpdateLogViewActivation();
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DebugTab)));
+        }
+    }
+    public Backend[] Backends { get; } = Enum.GetValues<Backend>();
+    public string[] DetectionModels => ModelChoices("fish", "best.onnx", session.GetInference(InferenceTask.Detection).Model);
+    public string[] LineModels => ModelChoices("baixian", "baixain.onnx", session.GetInference(InferenceTask.LineSegmentation).Model);
+    public string DetectionModel
+    {
+        get => session.GetInference(InferenceTask.Detection).Model is { Length: > 0 } model ? model : "best.onnx";
+        set { if (!string.IsNullOrEmpty(value)) session.SetInference(InferenceTask.Detection, session.GetInference(InferenceTask.Detection) with { Model = value }); }
+    }
+    public string LineModel
+    {
+        get => session.GetInference(InferenceTask.LineSegmentation).Model is { Length: > 0 } model ? model : "baixain.onnx";
+        set { if (!string.IsNullOrEmpty(value)) session.SetInference(InferenceTask.LineSegmentation, session.GetInference(InferenceTask.LineSegmentation) with { Model = value }); }
+    }
+    public IReadOnlyList<RecognitionCountGroup> RecognitionGroups => session.RecognitionGroups;
+    public ReadOnlyObservableCollection<LogRow> Logs { get; }
+
+    private void OnLogAdded(LogEntry entry)
+    {
+        if (Volatile.Read(ref logViewActive) == 0)
+            return;
+        lock (pendingLogsLock)
+        {
+            if (Volatile.Read(ref logViewActive) == 0)
+                return;
+            if (pendingLogs.Count == 200)
+                pendingLogs.Dequeue();
+            pendingLogs.Enqueue(entry);
+        }
+    }
+
+    private void UpdateLogViewActivation()
+    {
+        var shouldBeActive = Page == "Debug" && DebugTab == 0;
+        if (shouldBeActive == (Volatile.Read(ref logViewActive) != 0))
+            return;
+
+        if (!shouldBeActive)
+        {
+            Volatile.Write(ref logViewActive, 0);
+            logTimer.Stop();
+            lock (pendingLogsLock)
+                pendingLogs.Clear();
+            return;
+        }
+
+        lock (pendingLogsLock)
+            pendingLogs.Clear();
+        Volatile.Write(ref logViewActive, 1);
+        var snapshot = session.Logs.OrderBy(entry => entry.Sequence).TakeLast(200).ToArray();
+        lastLogSequence = snapshot.Length == 0 ? 0 : snapshot[^1].Sequence;
+        logRows.ReplaceWith(snapshot);
+        logTimer.Start();
+    }
+
+    private void FlushPendingLogs()
+    {
+        if (Volatile.Read(ref logViewActive) == 0)
+            return;
+
+        bool signaled;
+        lock (pendingLogsLock)
+        {
+            signaled = pendingLogs.Count > 0;
+            pendingLogs.Clear();
+        }
+        if (!signaled)
+            return;
+
+        var snapshot = session.Logs.OrderBy(entry => entry.Sequence).TakeLast(200);
+        foreach (var entry in snapshot)
+        {
+            if (entry.Sequence <= lastLogSequence)
+                continue;
+            logRows.AddBounded(entry);
+            lastLogSequence = entry.Sequence;
+        }
+    }
+
+    public Backend DetectionBackend
+    {
+        get => session.GetInference(InferenceTask.Detection).Backend;
+        set => session.SetInference(InferenceTask.Detection, session.GetInference(InferenceTask.Detection) with { Backend = value });
+    }
+
+    public Backend LineBackend
+    {
+        get => session.GetInference(InferenceTask.LineSegmentation).Backend;
+        set => session.SetInference(InferenceTask.LineSegmentation, session.GetInference(InferenceTask.LineSegmentation) with { Backend = value });
+    }
+
+    public int DetectionThreshold
+    {
+        get => session.GetInference(InferenceTask.Detection).Threshold;
+        set => session.SetInference(InferenceTask.Detection, session.GetInference(InferenceTask.Detection) with { Threshold = value });
+    }
+
+    public int LineThreshold
+    {
+        get => session.GetInference(InferenceTask.LineSegmentation).Threshold;
+        set => session.SetInference(InferenceTask.LineSegmentation, session.GetInference(InferenceTask.LineSegmentation) with { Threshold = value });
+    }
+
+    private void Refresh()
+    {
+        var recognitionRunning = Recognition.IsRunning;
+        if (recognitionRunning && !recognitionWasRunning)
+        {
+            recognitionStartedTimestamp = Stopwatch.GetTimestamp();
+            runtimeTimer.Start();
+        }
+        else if (!recognitionRunning && recognitionWasRunning)
+        {
+            if (recognitionStartedTimestamp is { } started)
+                recognitionAccumulatedDuration = (recognitionAccumulatedDuration ?? TimeSpan.Zero) +
+                    Stopwatch.GetElapsedTime(started);
+            recognitionStartedTimestamp = null;
+            runtimeTimer.Stop();
+        }
+        recognitionWasRunning = recognitionRunning;
+
+        if (fishingTab switch
+            {
+                1 => !AutoPatrol,
+                2 => !AutoFind,
+                3 => !AutoCast,
+                4 => !AutoReel,
+                5 => !RefillStamina,
+                _ => false
+            })
+            FishingTab = 0;
+
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
+        foreach (var row in Modules)
+            row.Refresh();
+        stopAll.Requery();
+        RefreshTargets.Requery();
+        ImportLegacy.Requery();
+        NotifyTemplateProperties();
+        ToggleCalibration.Requery();
+        ApplyCalibration.Requery();
+        EditCatalog.Requery();
+        foreach (var field in AllFishingFields)
+            field.Refresh();
+        LineConfidence.Refresh();
+        FishConfidence.Refresh();
+        foreach (var region in regionEditors)
+            region.Refresh();
+    }
+
+    private static string FormatRuntime(TimeSpan? duration)
+    {
+        if (duration is null)
+            return "尚未运行";
+        var value = duration.Value;
+        return $"{(int)value.TotalHours:00}:{value.Minutes:00}:{value.Seconds:00}";
+    }
+
+    private FishingField Field(string name, int minimum, int maximum, Func<FishingOptions, int> get,
+        Func<FishingOptions, int, FishingOptions> set, string unit = "", string actionKey = "") =>
+        new(name, minimum, maximum, get, () => get(session.FishingOptions),
+            value => session.SetFishingOptions(set(session.FishingOptions, value)), unit) { ActionKey = actionKey };
+
+    private sealed class LogRowCollection : ObservableCollection<LogRow>
+    {
+        public void ReplaceWith(IEnumerable<LogEntry> entries)
+        {
+            CheckReentrancy();
+            Items.Clear();
+            foreach (var entry in entries)
+                Items.Add(new LogRow(entry));
+            OnPropertyChanged(new(nameof(Count)));
+            OnPropertyChanged(new("Item[]"));
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+        }
+
+        public void AddBounded(LogEntry entry)
+        {
+            if (Count == 200)
+                RemoveAt(0);
+            Add(new LogRow(entry));
+        }
+    }
+}
+
+internal sealed class FishingRange
+{
+    public FishingRange(string name, FishingField start, FishingField end, string unit)
+    {
+        Name = name;
+        Start = start;
+        End = end;
+        Unit = unit;
+        Start.PropertyChanged += OnEndpointChanged;
+        End.PropertyChanged += OnEndpointChanged;
+    }
+
+    public string Name { get; }
+    public FishingField Start { get; }
+    public FishingField End { get; }
+    public string Unit { get; }
+    public int Span => Math.Max(0, End.Value - Start.Value);
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private void OnEndpointChanged(object? sender, PropertyChangedEventArgs e) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Span)));
+}
+
+internal sealed class FishingField(string name, int minimum, int maximum, Func<FishingOptions, int> read,
+    Func<int> get, Action<int> set, string unit) : INotifyPropertyChanged
+{
+    public string Name => name;
+    public string Unit => unit;
+    public string ActionKey { get; init; } = "";
+    public string SliderId { get; init; } = "";
+    public string InputId { get; init; } = "";
+    public string AccessibleName => ActionKey.Length == 0 ? Name : $"{ActionKey} {Name}";
+    public int Minimum => minimum;
+    public int Maximum => maximum;
+    public bool ShowSlider => Unit is "%" or "°";
+    public int Value { get => get(); set => set(value); }
+    public int Read(FishingOptions options) => read(options);
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public void Refresh() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Value)));
+}
+
+internal sealed class ModuleRow : INotifyPropertyChanged
+{
+    private readonly WorkbenchViewModel owner;
+    private readonly IWorkbenchSession session;
+    private readonly ModuleId id;
+    private readonly UiCommand toggle;
+
+    public ModuleRow(WorkbenchViewModel owner, IWorkbenchSession session, ModuleId id, string name, string glyph)
+    {
+        this.owner = owner;
+        this.session = session;
+        this.id = id;
+        Name = name;
+        Glyph = glyph;
+        toggle = new UiCommand(_ => session.SetModuleRunning(id, !IsRunning), () => !IsBlocked);
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public string Name { get; }
+    public string Glyph { get; }
+    public bool IsRunning => session.GetModule(id).IsRunning;
+    public bool IsFishing => id == ModuleId.Fishing;
+    public bool IsRecognition => id == ModuleId.Recognition;
+    public bool IsBlocked => IsFishing && session.CalibrationRunning;
+    public bool CanEditSteps => IsFishing && !IsRunning && !IsBlocked;
+    public IReadOnlyList<string> FishingTemplates => owner.FishingTemplates;
+    public string? SelectedFishingTemplate
+    {
+        get => owner.SelectedFishingTemplate;
+        set => owner.SelectedFishingTemplate = value;
+    }
+    public bool AutoPatrol { get => owner.AutoPatrol; set => owner.AutoPatrol = value; }
+    public bool AutoFind { get => owner.AutoFind; set => owner.AutoFind = value; }
+    public bool AutoCast { get => owner.AutoCast; set => owner.AutoCast = value; }
+    public bool AutoReel { get => owner.AutoReel; set => owner.AutoReel = value; }
+    public bool RefillStamina { get => owner.RefillStamina; set => owner.RefillStamina = value; }
+    public string RecognitionRuntime => owner.RecognitionRuntime;
+    public int RecognitionTotalCount => owner.RecognitionTotalCount;
+    public IReadOnlyList<RecognitionCountGroup> RecognitionGroups => owner.RecognitionGroups;
+    public bool ShowPhase => Phase != "待启动" || IsBlocked;
+    public string Phase => session.GetModule(id).Phase;
+    public string Status => IsRunning ? "运行中" : IsBlocked ? "不可启动" : "待启动";
+    public string ToggleLabel => IsRunning ? "停止" : "启动";
+    public string ToggleAutomationName => ToggleLabel + Name;
+    public string ToggleGlyph => IsRunning ? "\uE71A" : "\uE768";
+    public ModuleHotkey? Hotkey => session.GetModuleHotkey(id);
+    public string HotkeyLabel => Hotkey?.ToString() ?? "未设置";
+    public string ListLabel => Hotkey is { } hotkey ? $"{Name}（{hotkey}）" : Name;
+    public bool HasHotkey => Hotkey.HasValue;
+    public string? HotkeyError { get; private set; }
+    public ICommand Toggle => toggle;
+    public void SaveHotkey(ModuleHotkey? hotkey)
+    {
+        session.SetModuleHotkey(id, hotkey);
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HotkeyLabel)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ListLabel)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasHotkey)));
+    }
+
+    public void SetHotkeyError(string? error)
+    {
+        if (HotkeyError == error)
+            return;
+        HotkeyError = error;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HotkeyError)));
+    }
+
+    public void Refresh()
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
+        toggle.Requery();
+    }
+
+    public void RefreshTemplateProperties()
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(FishingTemplates)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SelectedFishingTemplate)));
+    }
+}
+
+internal sealed class LogRow(LogEntry entry)
+{
+    public string Time => entry.Time.ToString("HH:mm:ss");
+    public string Source => entry.Source;
+    public string Message => entry.Message;
+    public bool IsWarning => entry.Level == LogLevel.Warning;
+    public bool IsError => entry.Level == LogLevel.Error;
+    public string Level => entry.Level switch
+    {
+        LogLevel.Warning => "警告",
+        LogLevel.Error => "错误",
+        _ => "信息"
+    };
+}
+
+internal sealed class UiCommand(Action<object?> execute, Func<bool>? canExecute = null) : ICommand
+{
+    public event EventHandler? CanExecuteChanged;
+
+    public bool CanExecute(object? parameter) => canExecute?.Invoke() ?? true;
+
+    public void Execute(object? parameter)
+    {
+        if (CanExecute(parameter))
+            execute(parameter);
+    }
+
+    public void Requery() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
+}

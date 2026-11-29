@@ -1,0 +1,144 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:controls="clr-namespace:XXB.Desktop.Controls"
+                    xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework">
+    <Thickness x:Key="WindowInset">20</Thickness>
+    <CornerRadius x:Key="WindowRadius">8</CornerRadius>
+    <Style x:Key="CaptionButton" TargetType="Button" BasedOn="{StaticResource IconButton}">
+        <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+        <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
+        <Setter Property="FontSize" Value="10" />
+        <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+        <Setter Property="Margin" Value="2,0,0,0" />
+    </Style>
+    <Style x:Key="CaptionToggle" TargetType="ToggleButton">
+        <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+        <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="Width" Value="32" />
+        <Setter Property="Height" Value="30" />
+        <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocus}" />
+        <Setter Property="Margin" Value="2,0,0,0" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="Frame" CornerRadius="5" Background="Transparent">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Frame" Property="Background" Value="{DynamicResource HoverSurface}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Frame" Property="Background" Value="{DynamicResource Rail}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="WorkbenchWindowStyle" TargetType="controls:WorkbenchWindow">
+        <Setter Property="WindowStyle" Value="None" />
+        <Setter Property="AllowsTransparency" Value="True" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+        <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="Language" Value="zh-CN" />
+        <Setter Property="UseLayoutRounding" Value="True" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="TextOptions.TextFormattingMode" Value="Display" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="controls:WorkbenchWindow">
+                    <Grid>
+                        <Border x:Name="Shadow" Margin="{StaticResource WindowInset}" Background="{DynamicResource Paper}"
+                                CornerRadius="{StaticResource WindowRadius}" IsHitTestVisible="False">
+                            <Border.Effect>
+                                <DropShadowEffect Color="#202128" Opacity="0.27" BlurRadius="17" ShadowDepth="3" Direction="270" />
+                            </Border.Effect>
+                        </Border>
+                        <controls:RoundedClipBorder x:Name="Surface" Margin="{StaticResource WindowInset}"
+                                                     Background="{DynamicResource Paper}"
+                                                     CornerRadius="{StaticResource WindowRadius}">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="50" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+                                <Border x:Name="Caption" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
+                                    <DockPanel Margin="16,0,9,0">
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="MinimizeButton" Content="&#xE921;" Style="{StaticResource CaptionButton}"
+                                                    Command="{x:Static SystemCommands.MinimizeWindowCommand}"
+                                                    ToolTip="最小化" AutomationProperties.Name="最小化" />
+                                            <Button x:Name="MaximizeButton">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource CaptionButton}">
+                                                        <Setter Property="Content" Value="&#xE922;" />
+                                                        <Setter Property="ToolTip" Value="最大化" />
+                                                        <Setter Property="AutomationProperties.Name" Value="最大化" />
+                                                        <Setter Property="Command" Value="{x:Static SystemCommands.MaximizeWindowCommand}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Maximized">
+                                                                <Setter Property="Content" Value="&#xE923;" />
+                                                                <Setter Property="ToolTip" Value="还原" />
+                                                                <Setter Property="AutomationProperties.Name" Value="还原" />
+                                                                <Setter Property="Command" Value="{x:Static SystemCommands.RestoreWindowCommand}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                            </Button>
+                                            <Button Content="&#xE8BB;" Command="{x:Static SystemCommands.CloseWindowCommand}"
+                                                    ToolTip="关闭" AutomationProperties.Name="关闭">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource CaptionButton}">
+                                                        <Style.Triggers>
+                                                            <Trigger Property="IsMouseOver" Value="True">
+                                                                <Setter Property="Background" Value="{DynamicResource ErrorBackground}" />
+                                                                <Setter Property="Foreground" Value="{DynamicResource Error}" />
+                                                            </Trigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                            </Button>
+                                        </StackPanel>
+                                        <ContentPresenter DockPanel.Dock="Right" ContentSource="CaptionActions"
+                                                          VerticalAlignment="Center"
+                                                          shell:WindowChrome.IsHitTestVisibleInChrome="True" />
+                                        <DockPanel VerticalAlignment="Center">
+                                            <Image x:Name="CaptionIcon" Source="{TemplateBinding Icon}" Width="24" Height="24"
+                                                   Margin="0,0,8,0" />
+                                            <TextBlock Text="{TemplateBinding Title}" TextTrimming="CharacterEllipsis"
+                                                       FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                    </DockPanel>
+                                </Border>
+                                <ContentPresenter Grid.Row="1" ContentSource="Content" />
+                            </Grid>
+                        </controls:RoundedClipBorder>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Icon" Value="{x:Null}">
+                            <Setter TargetName="CaptionIcon" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="WindowState" Value="Maximized">
+                            <Setter TargetName="Shadow" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="Surface" Property="Margin" Value="0" />
+                            <Setter TargetName="Surface" Property="CornerRadius" Value="0" />
+                        </Trigger>
+                        <Trigger Property="ShowInTaskbar" Value="False">
+                            <Setter TargetName="MinimizeButton" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="ResizeMode" Value="NoResize">
+                            <Setter TargetName="MaximizeButton" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+</ResourceDictionary>

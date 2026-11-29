@@ -1,0 +1,77 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:controls="clr-namespace:XXB.Desktop.Controls">
+    <DataTemplate x:Key="SettingsPage">
+        <StackPanel>
+            <TextBlock Text="设置" Style="{StaticResource PageTitle}" Margin="0,0,0,22" />
+            <TextBlock Text="运行数据" Style="{StaticResource SectionTitle}" Margin="0,0,0,8" />
+            <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,1" Padding="10,10">
+                <Grid AutomationProperties.AutomationId="SettingsData">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="84" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Text="数据目录" VerticalAlignment="Top" Margin="0,2,12,0" />
+                    <TextBlock Grid.Column="1" Text="{Binding DataDirectory}" FontFamily="Consolas"
+                               Foreground="{DynamicResource Muted}" TextWrapping="Wrap" />
+                    <Button Grid.Row="1" Grid.Column="2" Content="导入旧版数据" Command="{Binding ImportLegacy}"
+                            HorizontalAlignment="Right" Margin="0,8,0,0" />
+                </Grid>
+            </Border>
+            <TextBlock Text="启动方式" Style="{StaticResource SectionTitle}" Margin="0,22,0,8" />
+            <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,1" Padding="10,10">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <controls:ToggleSwitch Style="{StaticResource Switch}" Content="管理员启动" VerticalAlignment="Center"
+                                           IsChecked="{Binding RunAsAdministrator, Mode=TwoWay}" />
+                    <TextBlock Grid.Row="1" Text="下次打开软件时请求管理员权限，当前窗口不会立即重启。"
+                               Style="{StaticResource Supporting}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                </Grid>
+            </Border>
+            <TextBlock Text="界面" Style="{StaticResource SectionTitle}" Margin="0,22,0,8" />
+            <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,1" Padding="10,8">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="84" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="强调色" VerticalAlignment="Center" Margin="0,0,12,0" />
+                    <ComboBox Grid.Column="1" MinWidth="180" HorizontalAlignment="Left"
+                              ItemsSource="{Binding AccentThemeChoices}" SelectedValuePath="Key"
+                              SelectedValue="{Binding AccentThemeKey, Mode=TwoWay}"
+                              ItemContainerStyle="{StaticResource PickerItem}"
+                              AutomationProperties.Name="强调色"
+                              AutomationProperties.AutomationId="AccentThemeSelector">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal" MinHeight="22">
+                                    <Border Width="14" Height="14" CornerRadius="7"
+                                            Background="{Binding Swatch}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                </Grid>
+            </Border>
+            <TextBlock Text="关于" Style="{StaticResource SectionTitle}" Margin="0,22,0,8" />
+            <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,1" Padding="10,10">
+                <StackPanel>
+                    <TextBlock Text="XXB | 免费提供 | GPL-3.0-only" FontWeight="SemiBold" />
+                    <TextBlock Text="完整许可证见程序目录中的 LICENSE.txt。"
+                               Style="{StaticResource Supporting}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                    <TextBlock Text="独立非官方粉丝项目，与相关游戏开发商及发行商无隶属或认可关系。游戏名称、商标、素材及第三方依赖遵循各自权利与许可。"
+                               Style="{StaticResource Supporting}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </DataTemplate>
+</ResourceDictionary>

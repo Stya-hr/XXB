@@ -1,0 +1,124 @@
+<controls:WorkbenchWindow x:Class="XXB.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:XXB.Desktop.Controls"
+        Title="XXB" Icon="Assets/XXB.ico" Width="1060" Height="665" MinWidth="730" MinHeight="505"
+        WindowStartupLocation="CenterScreen" Style="{StaticResource WorkbenchWindowStyle}">
+    <controls:WorkbenchWindow.CaptionActions>
+        <Button x:Name="GitHubRepositoryButton" Style="{StaticResource CaptionButton}" IsEnabled="False"
+                AutomationProperties.Name="GitHub 仓库" ToolTip="GitHub 仓库地址待设置"
+                ToolTipService.ShowOnDisabled="True">
+            <!-- Primer Octicons: mark-github-16 -->
+            <Path Width="16" Height="16" Stretch="Uniform"
+                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                  Data="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656
+                        0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062
+                        .625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281
+                        .765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687
+                        .218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203
+                        0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625
+                        c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03
+                        16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031
+                        a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25
+                        c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609
+                        -.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187
+                        0-.188.313-.328.625-.328.453 0 .844.281 1.25.86
+                        .313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656" />
+        </Button>
+    </controls:WorkbenchWindow.CaptionActions>
+    <controls:WorkbenchWindow.Resources>
+        <DataTemplate x:Key="NavLabel">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}" Style="{StaticResource Glyph}" />
+                <TextBlock Text="{Binding}" VerticalAlignment="Center" />
+            </StackPanel>
+        </DataTemplate>
+        <Style x:Key="ShellNav" TargetType="Button" BasedOn="{StaticResource NavButton}">
+            <Setter Property="Command" Value="{Binding Navigate}" />
+            <Setter Property="ContentTemplate" Value="{StaticResource NavLabel}" />
+        </Style>
+    </controls:WorkbenchWindow.Resources>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="144" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Border Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0">
+                <Grid Margin="9,12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <StackPanel Grid.Row="0">
+                        <Button CommandParameter="Run" Content="运行" Tag="&#xE8FD;">
+                            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ShellNav}">
+                                <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="Run">
+                                    <Setter Property="Selector.IsSelected" Value="True" />
+                                </DataTrigger></Style.Triggers>
+                            </Style></Button.Style>
+                        </Button>
+                        <Button CommandParameter="Debug" Content="日志" Tag="&#xE756;">
+                            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ShellNav}">
+                                <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="Debug">
+                                    <Setter Property="Selector.IsSelected" Value="True" />
+                                </DataTrigger></Style.Triggers>
+                            </Style></Button.Style>
+                        </Button>
+                        <TextBlock Text="模块" Margin="11,18,0,5" FontSize="12" FontWeight="Normal"
+                                   Foreground="{DynamicResource Muted}" Opacity="0.72" />
+                        <Button CommandParameter="Fishing" Content="钓鱼" Tag="&#xE7FC;">
+                            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ShellNav}">
+                                <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="Fishing">
+                                    <Setter Property="Selector.IsSelected" Value="True" />
+                                </DataTrigger></Style.Triggers>
+                            </Style></Button.Style>
+                        </Button>
+                        <Button CommandParameter="Recognition" Content="获取统计" Tag="&#xE8A1;">
+                            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ShellNav}">
+                                <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="Recognition">
+                                    <Setter Property="Selector.IsSelected" Value="True" />
+                                </DataTrigger></Style.Triggers>
+                            </Style></Button.Style>
+                        </Button>
+                    </StackPanel>
+                    <StackPanel Grid.Row="1">
+                        <Button CommandParameter="Settings" Content="设置" Tag="&#xE713;">
+                            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ShellNav}">
+                                <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="Settings">
+                                    <Setter Property="Selector.IsSelected" Value="True" />
+                                </DataTrigger></Style.Triggers>
+                            </Style></Button.Style>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+            <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Disabled" x:Name="PageScroll">
+                <ScrollViewer.Style>
+                    <Style TargetType="ScrollViewer">
+                        <Setter Property="VerticalScrollBarVisibility" Value="Visible" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Page}" Value="Fishing">
+                                <Setter Property="VerticalScrollBarVisibility" Value="Disabled" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </ScrollViewer.Style>
+                <ScrollViewer.Resources>
+                    <Style TargetType="ScrollBar" BasedOn="{StaticResource PageScrollBar}" />
+                </ScrollViewer.Resources>
+                <ContentControl Content="{Binding}" Margin="28,20,28,24" HorizontalContentAlignment="Stretch">
+                    <ContentControl.Style>
+                        <Style TargetType="ContentControl">
+                            <Setter Property="ContentTemplate" Value="{StaticResource RunPage}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Page}" Value="Fishing"><Setter Property="ContentTemplate" Value="{StaticResource FishingPage}" /></DataTrigger>
+                                <DataTrigger Binding="{Binding Page}" Value="Recognition"><Setter Property="ContentTemplate" Value="{StaticResource RecognitionPage}" /></DataTrigger>
+                                <DataTrigger Binding="{Binding Page}" Value="Debug"><Setter Property="ContentTemplate" Value="{StaticResource DebugPage}" /></DataTrigger>
+                                <DataTrigger Binding="{Binding Page}" Value="Settings"><Setter Property="ContentTemplate" Value="{StaticResource SettingsPage}" /></DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ContentControl.Style>
+                </ContentControl>
+            </ScrollViewer>
+        </Grid>
+</controls:WorkbenchWindow>

@@ -1,0 +1,61 @@
+using XXB.Core.Abstractions;
+
+namespace XXB.Core.Fishing;
+
+public sealed record FishingOptions
+{
+    public int LeftStart { get; init; } = 20;
+    public int LeftEnd { get; init; } = 40;
+    public int RightStart { get; init; } = 60;
+    public int RightEnd { get; init; } = 80;
+    public double RangeDwell { get; init; } = 0.5;
+    public double FloatTimeout { get; init; } = 0.5;
+    public double BiteTimeout { get; init; } = 12;
+    public double MouseScaleX { get; init; } = 3.22;
+    public double MouseScaleY { get; init; } = 4.60;
+    public int ForwardMilliseconds { get; init; } = 150;
+    public int FloatThreshold { get; init; } = 50;
+    public int AlternateFloatThreshold { get; init; } = 50;
+    public int LineTurn { get; init; } = 40;
+    public CastMotionOptions CastMotion { get; init; } = new();
+    public FindFishOptions Find { get; init; } = new();
+    public StaminaVisionOptions StaminaVision { get; init; } = new();
+    public WhiteLineOptions WhiteLine { get; init; } = new();
+    public PatrolMethod PatrolMethod { get; init; }
+    public CoastlineOptions Coastline { get; init; } = new();
+    public ReelVisionOptions ReelVision { get; init; } = new();
+    public bool AutoPatrol { get; init; } = true;
+    public bool AutoFind { get; init; } = true;
+    public bool Cast { get; init; } = true;
+    public bool Reel { get; init; } = true;
+    public bool Stamina { get; init; } = true;
+}
+
+public sealed record CastMotionOptions(int DragSpeed = 1400, int Arrival = 50, int HoldMilliseconds = 300,
+    bool ClosedLoop = true);
+
+public sealed record FindFishOptions(int WaitSeconds = 0, int OverlapThreshold = 45, int TurnSpeed = 1400)
+{
+    public WindowRegion PatrolRegion { get; init; } = new(304, 211, 883, 469);
+    public WindowRegion GeneralRegion { get; init; } = WindowRegion.Full;
+
+    public WindowRegion Region(bool patrolling) => patrolling ? PatrolRegion : GeneralRegion;
+}
+
+public sealed record StaminaVisionOptions
+{
+    public WindowRegion Region { get; init; } = new(1561, 886, 41, 31);
+}
+
+public sealed record ReelVisionOptions(int BiteThreshold = 80, int LineSegments = 9, int LooseSegments = 3, int SegmentPixels = 10)
+{
+    public WindowRegion BiteRegion { get; init; } = WindowRegion.Full;
+    public WindowRegion TensionRegion { get; init; } = new(400, 300, 1380, 350);
+    public Dictionary<FishingImageSlot, ImageSearchOptions>? ImageSearches { get; init; }
+
+    public ImageSearchOptions ImageSearch(FishingImageSlot slot)
+    {
+        var options = ImageSearches?.GetValueOrDefault(slot) ?? new();
+        return slot == FishingImageSlot.Bite ? options with { Similarity = BiteThreshold } : options;
+    }
+}

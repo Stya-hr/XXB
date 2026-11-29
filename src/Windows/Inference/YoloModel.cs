@@ -1,0 +1,162 @@
+using Microsoft.ML.OnnxRuntime.Tensors;
+using OpenCvSharp;
+using XXB.Core.Abstractions;
+using XXB.Core.Fishing;
+
+namespace XXB.Windows.Inference;
+
+public sealed partial class YoloModel(string path, bool directMl) : IDisposable
+{
+    private readonly OnnxModel model = new(path, directMl);
+
+    public (FishingPoint? Fish, FishingPoint? Float) Detect(CapturedFrame frame, float threshold,
+        float? floatThreshold = null, float? alternateThreshold = null)
+    {
+        var result = DetectDetailed(frame, threshold, floatThreshold, alternateThreshold);
+        return (result.Fish, result.Float);
+    }
+
+    public FishingDetections DetectDetailed(CapturedFrame frame, float threshold,
+        float? floatThreshold = null, float? alternateThreshold = null, bool includeBoxes = false,
+        WindowRegion? searchRegion = null, int overlapThreshold = 45)
+    {
+        var (tensor, scale, padX, padY) = Predict(frame);
+        if (tensor.Rank != 3 || tensor.Dimensions[2] != 6 && tensor.Dimensions[1] != 7)
+            throw new InvalidOperationException("找鱼模型输出格式不受支持。");
+        var nms = tensor.Dimensions[2] == 6;
+        var count = tensor.Dimensions[nms ? 1 : 2];
+        var results = new (FishingPoint? Point, float Score)[3];
+        List<DetectionBox>? boxes = includeBoxes ? [] : null;
+        for (var index = 0; index < count; index++)
+        {
+            var label = nms ? (int)tensor[0, index, 5] : 0;
+            var score = nms ? tensor[0, index, 4] : tensor[0, 4, index];
+            if (!nms)
+                for (var candidate = 1; candidate < 3; candidate++)
+                    if (tensor[0, candidate + 4, index] > score)
+                    {
+                        label = candidate;
+                        score = tensor[0, candidate + 4, index];
+                    }
+            var required = label switch { 1 => floatThreshold ?? threshold, 2 => alternateThreshold ?? threshold, _ => threshold };
+            if (label is < 0 or > 2 || !float.IsFinite(score) || score < required)
+                continue;
+            var x = nms ? (tensor[0, index, 0] + tensor[0, index, 2]) / 2 : tensor[0, 0, index];
+            var y = nms ? (tensor[0, index, 1] + tensor[0, index, 3]) / 2 : tensor[0, 1, index];
+            var nx = (x - padX) / scale;
+            var ny = (y - padY) / scale;
+            if (!double.IsFinite(nx) || !double.IsFinite(ny) || nx < 0 || nx >= frame.Width || ny < 0 || ny >= frame.Height)
+                continue;
+            var point = new FishingPoint(nx * WindowRegion.ReferenceWidth / frame.Width,
+                ny * WindowRegion.ReferenceHeight / frame.Height, label);
+            if (label == 0 && searchRegion is { } area && !area.Contains(point.X, point.Y))
+                continue;
+            if (score > results[label].Score)
+                results[label] = (point, score);
+            if (boxes is not null)
+            {
+                var halfWidth = nms ? (tensor[0, index, 2] - tensor[0, index, 0]) / 2 : tensor[0, 2, index] / 2;
+                var halfHeight = nms ? (tensor[0, index, 3] - tensor[0, index, 1]) / 2 : tensor[0, 3, index] / 2;
+                if (!(halfWidth > 0 && halfHeight > 0))
+                    continue;
+                var dx = halfWidth * WindowRegion.ReferenceWidth / (scale * frame.Width);
+                var dy = halfHeight * WindowRegion.ReferenceHeight / (scale * frame.Height);
+                boxes.Add(new(label, point.X - dx, point.Y - dy, point.X + dx, point.Y + dy, score));
+            }
+        }
+        if (!nms && boxes is not null && includeBoxes)
+            boxes = SuppressOverlaps(boxes, overlapThreshold / 100d);
+        return new(results[0].Point, results[1].Point ?? results[2].Point, includeBoxes ? boxes : null);
+    }
+
+    private static List<DetectionBox> SuppressOverlaps(List<DetectionBox> boxes, double threshold)
+    {
+        var kept = new List<DetectionBox>();
+        foreach (var box in boxes.OrderByDescending(box => box.Score))
+        {
+            if (kept.Any(other => other.ClassId == box.ClassId && Overlap(box, other) > threshold))
+                continue;
+            kept.Add(box);
+            if (kept.Count == 100)
+                break;
+        }
+        return kept;
+    }
+
+    private static double Overlap(DetectionBox a, DetectionBox b)
+    {
+        var intersection = Math.Max(0, Math.Min(a.Right, b.Right) - Math.Max(a.Left, b.Left)) *
+            Math.Max(0, Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top));
+        return intersection / ((a.Right - a.Left) * (a.Bottom - a.Top) +
+            (b.Right - b.Left) * (b.Bottom - b.Top) - intersection);
+    }
+
+    public WhiteLineSample? FindWhiteLine(CapturedFrame frame, float threshold, WhiteLineOptions options, int radius,
+        PatrolPreview? preview = null)
+    {
+        var (tensor, scale, padX, padY) = Predict(frame);
+        if (tensor.Rank != 3)
+            throw new InvalidOperationException("白线模型输出格式不受支持。");
+        var height = tensor.Dimensions[1];
+        var width = tensor.Dimensions[2];
+        var inputWidth = model.InputDimensions[3];
+        var inputHeight = model.InputDimensions[2];
+        var left = Math.Max(0, options.FeetX - options.OuterRadius - options.RadiusGrowth - 60);
+        var right = Math.Min(1920, options.FeetX + options.OuterRadius + options.RadiusGrowth + 60);
+        var top = options.FeetY;
+        var bottom = Math.Min(1036, options.FeetY + options.OuterRadius + options.RadiusGrowth + 60);
+        if (bottom <= top)
+            return null;
+        var maskWidth = right - left;
+        var pixels = new byte[maskWidth * (bottom - top)];
+        for (var y = top; y < bottom; y++)
+        for (var x = left; x < right; x++)
+        {
+            if (x < 280 && y >= 975)
+                continue;
+            var column = Math.Min(width - 1, (int)((x * (frame.Width * scale / 1920) + padX) * width / inputWidth));
+            var row = Math.Min(height - 1, (int)((y * (frame.Height * scale / 1080) + padY) * height / inputHeight));
+            if (tensor[0, row, column] >= threshold)
+                pixels[(y - top) * maskWidth + x - left] = 1;
+        }
+        if (preview is not null)
+            preview.Mask = new(pixels, maskWidth, left, top);
+        return WhiteLineMask.Sample(pixels, maskWidth, left, top, options, radius, preview?.Points);
+    }
+
+    private (Tensor<float> Tensor, double Scale, int PadX, int PadY) Predict(CapturedFrame frame)
+    {
+        var (data, width, height, scale, x, y) = Prepare(frame);
+        return (model.Run(data, height, width), scale, x, y);
+    }
+
+    private (float[] Data, int Width, int Height, double Scale, int PadX, int PadY) Prepare(CapturedFrame frame)
+    {
+        var dimensions = model.InputDimensions;
+        var width = dimensions[3];
+        var height = dimensions[2];
+        var scale = Math.Min((double)width / frame.Width, (double)height / frame.Height);
+        var resizedWidth = Math.Clamp((int)Math.Round(frame.Width * scale), 1, width);
+        var resizedHeight = Math.Clamp((int)Math.Round(frame.Height * scale), 1, height);
+        var padX = (width - resizedWidth) / 2;
+        var padY = (height - resizedHeight) / 2;
+        using var input = Mat.FromPixelData(frame.Height, frame.Width, MatType.CV_8UC4, frame.Bgra.ToArray());
+        using var resized = new Mat();
+        Cv2.Resize(input, resized, new Size(resizedWidth, resizedHeight));
+        var plane = width * height;
+        var data = new float[3 * plane];
+        Array.Fill(data, 114f / 255);
+        for (var row = 0; row < resizedHeight; row++)
+        for (var column = 0; column < resizedWidth; column++)
+        {
+            var pixel = resized.At<Vec4b>(row, column);
+            var index = (row + padY) * width + column + padX;
+            data[index] = pixel.Item2 / 255f;
+            data[index + plane] = pixel.Item1 / 255f;
+            data[index + 2 * plane] = pixel.Item0 / 255f;
+        }
+        return (data, width, height, scale, padX, padY);
+    }
+
+    public void Dispose() => model.Dispose();
+}

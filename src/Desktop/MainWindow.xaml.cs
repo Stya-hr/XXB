@@ -1,0 +1,88 @@
+using System.ComponentModel;
+using System.Windows;
+using XXB.Desktop.Controls;
+using XXB.Desktop.Session;
+using XXB.Desktop.ViewModels;
+using XXB.Desktop.Views;
+
+namespace XXB.Desktop;
+
+public partial class MainWindow : WorkbenchWindow
+{
+    private string? previousPage;
+    private PreviewWindow? previewWindow;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        DataContextChanged += OnDataContextChanged;
+    }
+
+    private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        UnregisterModuleHotkeys();
+        if (e.OldValue is WorkbenchViewModel oldViewModel)
+        {
+            oldViewModel.PropertyChanged -= OnViewModelChanged;
+            oldViewModel.PreviewRegionRequested -= OnPreviewRegionRequested;
+        }
+        if (e.NewValue is WorkbenchViewModel viewModel)
+        {
+            previousPage = viewModel.Page;
+            viewModel.PropertyChanged += OnViewModelChanged;
+            viewModel.PreviewRegionRequested += OnPreviewRegionRequested;
+            UpdatePreviewWindow(viewModel);
+            RestoreModuleHotkeys(viewModel);
+        }
+    }
+
+    private void OnPreviewRegionRequested(RecognitionRegion kind)
+    {
+        if (DataContext is WorkbenchViewModel viewModel)
+        {
+            viewModel.Session.SetPreview(true);
+            previewWindow?.OpenRegionPicker(kind);
+        }
+    }
+
+    private void OnViewModelChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (sender is not WorkbenchViewModel viewModel)
+            return;
+        if (previousPage != viewModel.Page)
+        {
+            previousPage = viewModel.Page;
+            PageScroll.ScrollToTop();
+        }
+        UpdatePreviewWindow(viewModel);
+    }
+
+    private void UpdatePreviewWindow(WorkbenchViewModel viewModel)
+    {
+        if (viewModel.PreviewVisible && previewWindow is null)
+        {
+            var window = new PreviewWindow(viewModel.Session, () => viewModel.SelectedFishingTemplate);
+            previewWindow = window;
+            window.Closed += (_, _) =>
+            {
+                previewWindow = null;
+                viewModel.Session.SetPreview(false);
+            };
+            window.Show();
+        }
+        else if (!viewModel.PreviewVisible)
+        {
+            previewWindow?.Close();
+        }
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (!e.Cancel)
+        {
+            ReleaseModuleHotkeys();
+            previewWindow?.Close();
+        }
+    }
+}

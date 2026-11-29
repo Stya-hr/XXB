@@ -1,0 +1,419 @@
+using System.ComponentModel;
+using System.IO;
+using System.Windows;
+using System.Windows.Input;
+using XXB.Core.Abstractions;
+using XXB.Core.Fishing;
+using XXB.Desktop.Session;
+using XXB.Desktop.Views;
+
+namespace XXB.Desktop.ViewModels;
+
+internal sealed partial class WorkbenchViewModel
+{
+    private string? templateError;
+    private string? pendingTemplateAction;
+    private int fishingTab;
+    private readonly Dictionary<string, string[]> installedModels = [];
+    private readonly Dictionary<string, string[]> modelChoices = [];
+    private RecognitionRegionEditor[] regionEditors = [];
+
+    public int FishingTab
+    {
+        get => fishingTab;
+        set
+        {
+            if (fishingTab != value)
+                CancelRegionEdits();
+            fishingTab = value;
+        }
+    }
+    public UiCommand SaveAsFishingTemplate { get; }
+    public UiCommand RenameFishingTemplate { get; }
+    public UiCommand SaveFishingTemplate { get; }
+    public UiCommand DeleteFishingTemplate { get; }
+    public UiCommand CommitTemplateChange { get; }
+    public ICommand CancelTemplateChange { get; }
+    public string? TemplateError => templateError;
+    public bool HasTemplateConfirmation => pendingTemplateAction is not null;
+    public string TemplateConfirmation => pendingTemplateAction == "保存"
+        ? $"确认保存当前参数到「{SelectedFishingTemplate}」？"
+        : $"确认删除模板「{SelectedFishingTemplate}」？";
+    public string TemplateComparisonTitle => SelectedFishingTemplate is { } name
+        ? $"参数差异（与{name}模板对比）"
+        : "参数差异（未选择模板）";
+    internal Func<string, string?> TemplateNamePrompt { get; set; } = ShowTemplateNameDialog;
+
+    public string? SelectedFishingTemplate
+    {
+        get => session.SelectedFishingTemplate;
+        set
+        {
+            if (value is null || value == SelectedFishingTemplate || !CanEditPatrolMethod || !FishingTemplates.Contains(value))
+                return;
+
+            pendingTemplateAction = null;
+            TemplateAction(() =>
+            {
+                session.ApplyFishingTemplate(value);
+                CancelRegionEdits();
+            });
+        }
+    }
+
+    public string TemplateComparisonEmpty => SelectedFishingTemplate is null ? "未选择模板" : "当前参数与模板一致";
+    public IReadOnlyList<FishingTemplateDifference> TemplateDifferences
+    {
+        get
+        {
+            if (SelectedFishingTemplate is null || session.ReadFishingTemplate(SelectedFishingTemplate) is not { } saved)
+                return [];
+            var now = session.CurrentFishingPreset;
+            var differences = new List<FishingTemplateDifference>();
+            void Compare(string name, object? current, object? value, string unit = "")
+            {
+                if (!Equals(current, value))
+                {
+                    var suffix = unit.Length == 0 ? "" : $" {unit}";
+                    differences.Add(new(name, Format(current) + suffix, Format(value) + suffix));
+                }
+            }
+            static string Format(object? value) => value switch
+            {
+                bool enabled => enabled ? "开" : "关",
+                PatrolMethod.WhiteLine => "白线绕行",
+                PatrolMethod.Coastline => "海岸环行",
+                "" or null => "默认",
+                WindowRegion roi => $"{roi.X}, {roi.Y}, {roi.Width} × {roi.Height}",
+                _ => value.ToString() ?? ""
+            };
+            Compare("寻路方法", now.Options.PatrolMethod, saved.Options.PatrolMethod);
+            Compare("找鱼 · YOLO 模型", now.Detection.Model, saved.Detection.Model);
+            Compare("找鱼 · 推理设备", now.Detection.Backend, saved.Detection.Backend);
+            Compare(FishConfidence.Name, now.Detection.Threshold, saved.Detection.Threshold, FishConfidence.Unit);
+            Compare("白线绕行 · YOLO 模型", now.Line.Model, saved.Line.Model);
+            Compare(LineConfidence.Name, now.Line.Threshold, saved.Line.Threshold, LineConfidence.Unit);
+            Compare("寻路 · 推理设备", now.Line.Backend, saved.Line.Backend);
+            Compare("海岸环行 · YOLO 模型", now.Options.Coastline.Model, saved.Options.Coastline.Model);
+            Compare("寻路功能开关", now.Options.AutoPatrol, saved.Options.AutoPatrol);
+            Compare("找鱼功能开关", now.Options.AutoFind, saved.Options.AutoFind);
+            Compare("抛竿功能开关", now.Options.Cast, saved.Options.Cast);
+            Compare("拉线功能开关", now.Options.Reel, saved.Options.Reel);
+            Compare("补充耐力功能开关", now.Options.Stamina, saved.Options.Stamina);
+            Compare("后台左键", now.BackgroundReel, saved.BackgroundReel);
+            Compare("拖漂闭合验证", now.Options.CastMotion.ClosedLoop, saved.Options.CastMotion.ClosedLoop);
+            if (saved.Recognition is not null)
+                Compare("生物 OCR 范围", now.Recognition, saved.Recognition);
+            foreach (var parameter in AllFishingFields)
+                Compare(parameter.AccessibleName, parameter.Read(now.Options), parameter.Read(saved.Options), parameter.Unit);
+
+            return differences;
+        }
+    }
+
+    public bool ClosedLoop
+    {
+        get => session.FishingOptions.CastMotion.ClosedLoop;
+        set => session.SetFishingOptions(session.FishingOptions with
+        {
+            CastMotion = session.FishingOptions.CastMotion with { ClosedLoop = value }
+        });
+    }
+
+    public string[] CoastlineModels => ModelChoices("haiyang", "haiyang.onnx", CoastlineModel);
+    public string CoastlineModel
+    {
+        get => session.FishingOptions.Coastline.Model;
+        set
+        {
+            if (!string.IsNullOrEmpty(value))
+                session.SetFishingOptions(session.FishingOptions with { Coastline = session.FishingOptions.Coastline with { Model = value } });
+        }
+    }
+
+    private string[] ModelChoices(string folder, string defaultModel, string selected)
+    {
+        if (!installedModels.TryGetValue(folder, out var choices))
+        {
+            var directory = Path.Combine(AppContext.BaseDirectory, "assets", folder);
+            var files = Directory.Exists(directory) ? Directory.EnumerateFiles(directory, "*.onnx").Select(Path.GetFileName) : [];
+            choices = [defaultModel, .. files.OfType<string>().Where(name => name != defaultModel).Order()];
+            installedModels[folder] = choices;
+        }
+        if (string.IsNullOrEmpty(selected) || choices.Contains(selected))
+            return choices;
+        if (modelChoices.TryGetValue(folder, out var extended) && extended[^1] == selected)
+            return extended;
+        return modelChoices[folder] = [.. choices, selected];
+    }
+
+    public IReadOnlyList<FishingField> BiteFields { get; private set; } = [];
+    public IReadOnlyList<FishingField> ReelFields { get; private set; } = [];
+    private IReadOnlyList<FishingField> StaminaFields { get; set; } = [];
+    public FishingRange DetectionRing { get; }
+    public FishingRange ResumeAngle { get; }
+    public FishingRange LeftAlignment { get; }
+    public FishingRange RightAlignment { get; }
+    public FishingField LineConfidence { get; private set; } = null!;
+    public FishingField FishConfidence { get; private set; } = null!;
+    public IReadOnlyList<FishingField> WhiteFilterFields { get; private set; } = [];
+    public IReadOnlyList<FishingField> CoastDetectionFields { get; private set; } = [];
+    public IReadOnlyList<FishingField> DockMovementFields { get; private set; } = [];
+    public IReadOnlyList<FishingField> FloatConfidenceFields { get; private set; } = [];
+    public IReadOnlyList<FishingField> FindFilterFields { get; private set; } = [];
+    public IReadOnlyList<FishingField> CastTimingFields { get; private set; } = [];
+    public IReadOnlyList<FishingField> CastDragFields { get; private set; } = [];
+    public IReadOnlyList<FishingField> BiteDetectionFields { get; private set; } = [];
+    public IReadOnlyList<FishingField> TensionDetectionFields { get; private set; } = [];
+    public RecognitionRegionEditor PatrolFindRegion { get; private set; } = null!;
+    public RecognitionRegionEditor GeneralFindRegion { get; private set; } = null!;
+    public RecognitionRegionEditor BiteRegion { get; private set; } = null!;
+    public RecognitionRegionEditor TensionRegion { get; private set; } = null!;
+    public RecognitionRegionEditor StaminaRegion { get; private set; } = null!;
+    public RecognitionRegionEditor OcrRegion { get; private set; } = null!;
+
+    private void InitializeFishingLayout()
+    {
+        LineConfidence = new("白线分割阈值", 5, 95, _ => LineThreshold, () => LineThreshold, value => LineThreshold = value, "%")
+            { SliderId = "LineThreshold", InputId = "LineValue" };
+        FishConfidence = new("鱼（id0）", 5, 95, _ => DetectionThreshold, () => DetectionThreshold, value => DetectionThreshold = value, "%")
+            { SliderId = "DetectionThreshold", InputId = "DetectionValue" };
+        WhiteFilterFields = [.. WhiteLineFields.Skip(4).Take(4), WhiteLineFields[9]];
+        CoastDetectionFields = CoastlineFields.Take(6).ToArray();
+        DockMovementFields = CoastlineFields.Skip(6).Take(3).ToArray();
+        FloatConfidenceFields = DetectionFields.Take(2).ToArray();
+        FindFilterFields = DetectionFields.Skip(2).ToArray();
+        CastTimingFields = [CastFields[2], CastFields[0], CastFields[1]];
+        CastDragFields = CastFields.Skip(5).ToArray();
+        BiteDetectionFields = BiteFields.Take(2).ToArray();
+        TensionDetectionFields = ReelFields.Take(3).ToArray();
+        PatrolFindRegion = new(session, PickPreviewRegion, RecognitionRegion.PatrolFind, "寻路时找鱼");
+        GeneralFindRegion = new(session, PickPreviewRegion, RecognitionRegion.GeneralFind, "其他阶段找鱼");
+        BiteRegion = new(session, PickPreviewRegion, RecognitionRegion.Bite, "咬钩检测区域");
+        TensionRegion = new(session, PickPreviewRegion, RecognitionRegion.Tension, "张力检测区域");
+        StaminaRegion = new(session, PickPreviewRegion, RecognitionRegion.Stamina, "检测区域");
+        OcrRegion = new(session, PickPreviewRegion, RecognitionRegion.Ocr, "识别区域");
+        regionEditors = [PatrolFindRegion, GeneralFindRegion, BiteRegion, TensionRegion, StaminaRegion, OcrRegion];
+    }
+
+    private void CancelRegionEdits()
+    {
+        foreach (var region in regionEditors)
+            region.Cancel();
+    }
+
+    private IEnumerable<FishingField> AllFishingFields =>
+        CommonFields.Concat(WhiteLineFields).Concat(CoastlineFields).Concat(DetectionFields).Concat(FindFields)
+            .Concat(AlignFields).Concat(CastFields).Concat(BiteFields).Concat(ReelFields).Concat(StaminaFields);
+
+    private void InitializeVisionFields()
+    {
+        BiteFields =
+        [
+            Field("咬钩超时", 1, 300, o => (int)Math.Round(o.BiteTimeout), (o, x) => o with { BiteTimeout = x }, "s"),
+            ReelField("咬钩模板阈值", 1, 99, o => o.BiteThreshold, (o, x) => o with { BiteThreshold = x }, "%"),
+            .. RegionFields("咬钩", RecognitionRegion.Bite)
+        ];
+        ReelFields =
+        [
+            ReelField("张力分段数", 2, 30, o => o.LineSegments, (o, x) => o with { LineSegments = x, LooseSegments = Math.Min(x - 1, o.LooseSegments) }),
+            ReelField("松线段数阈值", 1, 29, o => o.LooseSegments, (o, x) => o with { LooseSegments = Math.Min(x, o.LineSegments - 1) }),
+            ReelField("每段最少红像素", 1, 500, o => o.SegmentPixels, (o, x) => o with { SegmentPixels = x }),
+            .. RegionFields("张力", RecognitionRegion.Tension)
+        ];
+        StaminaFields = RegionFields("体力", RecognitionRegion.Stamina);
+    }
+
+    private FishingField[] RegionFields(string group, RecognitionRegion kind)
+    {
+        FishingField Coordinate(string name, int minimum, int maximum, Func<WindowRegion, int> read,
+            Func<WindowRegion, int, WindowRegion> edit) =>
+            Field(name, minimum, maximum, o => read(o.ReadRegion(kind)),
+                (o, value) => o.WithRegion(kind, edit(o.ReadRegion(kind), value).Normalize()), actionKey: group);
+
+        return
+        [
+            Coordinate("X", 0, WindowRegion.ReferenceWidth - 1, r => r.X, (r, value) => r with { X = value }),
+            Coordinate("Y", 0, WindowRegion.ReferenceHeight - 1, r => r.Y, (r, value) => r with { Y = value }),
+            Coordinate("宽", 1, WindowRegion.ReferenceWidth, r => r.Width, (r, value) => r with { Width = value }),
+            Coordinate("高", 1, WindowRegion.ReferenceHeight, r => r.Height, (r, value) => r with { Height = value })
+        ];
+    }
+
+    private FishingField FindField(string name, int min, int max, Func<FindFishOptions, int> get,
+        Func<FindFishOptions, int, FindFishOptions> set, string unit = "") =>
+        Field(name, min, max, o => get(o.Find), (o, x) => o with { Find = set(o.Find, x) }, unit);
+
+    private FishingField CastField(string name, int min, int max, Func<CastMotionOptions, int> get,
+        Func<CastMotionOptions, int, CastMotionOptions> set, string unit = "") =>
+        Field(name, min, max, o => get(o.CastMotion), (o, x) => o with { CastMotion = set(o.CastMotion, x) }, unit);
+
+    private FishingField ReelField(string name, int min, int max, Func<ReelVisionOptions, int> get,
+        Func<ReelVisionOptions, int, ReelVisionOptions> set, string unit = "") =>
+        Field(name, min, max, o => get(o.ReelVision), (o, x) => o with { ReelVision = set(o.ReelVision, x) }, unit);
+
+    private FishingField CoastTime(string name, Func<CoastlineOptions, double> get, Func<CoastlineOptions, double, CoastlineOptions> set, string actionKey = "") =>
+        Field(name, 0, 15000, o => (int)Math.Round(get(o.Coastline) * 1000), (o, x) => o with { Coastline = set(o.Coastline, x / 1000d) }, "ms", actionKey);
+
+    private bool HasEditableTemplate() => CanEditPatrolMethod && SelectedFishingTemplate is { } name && FishingTemplates.Contains(name);
+
+    private void TemplateAction(Action action)
+    {
+        templateError = null;
+        try { action(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            templateError = error.Message;
+        }
+        NotifyTemplateProperties();
+    }
+
+    private void ConfirmTemplateAction(string action)
+    {
+        templateError = null;
+        pendingTemplateAction = action;
+        NotifyTemplateProperties();
+    }
+
+    private void SaveFishingTemplateAs()
+    {
+        var name = TemplateNamePrompt("")?.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+            return;
+
+        pendingTemplateAction = null;
+        TemplateAction(() => session.SaveFishingTemplate(name, false));
+    }
+
+    private void RenameSelectedFishingTemplate()
+    {
+        var oldName = SelectedFishingTemplate!;
+        var name = TemplateNamePrompt(oldName)?.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+            return;
+
+        pendingTemplateAction = null;
+        TemplateAction(() =>
+        {
+            session.RenameFishingTemplate(oldName, name);
+            CancelRegionEdits();
+        });
+    }
+
+    private static string? ShowTemplateNameDialog(string initialName)
+    {
+        var title = string.IsNullOrEmpty(initialName) ? "另存为模板" : "重命名模板";
+        var dialog = new Views.FishingTemplateNameDialog(title, initialName);
+        if (Application.Current?.MainWindow is { } owner)
+            dialog.Owner = owner;
+        return dialog.ShowDialog() == true ? dialog.TemplateName : null;
+    }
+
+    private void ClearTemplateConfirmation()
+    {
+        pendingTemplateAction = null;
+        NotifyTemplateProperties();
+    }
+
+    private void NotifyTemplateProperties()
+    {
+        foreach (var property in new[] { nameof(TemplateError), nameof(FishingTemplates), nameof(SelectedFishingTemplate), nameof(TemplateComparisonTitle),
+            nameof(HasTemplateConfirmation), nameof(TemplateConfirmation), nameof(TemplateComparisonEmpty), nameof(TemplateDifferences) })
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(property));
+        SaveAsFishingTemplate.Requery();
+        RenameFishingTemplate.Requery();
+        SaveFishingTemplate.Requery();
+        DeleteFishingTemplate.Requery();
+        CommitTemplateChange.Requery();
+        Fishing.RefreshTemplateProperties();
+    }
+}
+
+internal sealed record FishingTemplateDifference(string Name, string Current, string Template);
+
+internal sealed class RecognitionRegionEditor : INotifyPropertyChanged
+{
+    private readonly IWorkbenchSession session;
+    private WindowRegion current;
+    private WindowTarget? draftTarget;
+
+    internal RecognitionRegionEditor(IWorkbenchSession session, ICommand pickRegion, RecognitionRegion kind, string title)
+    {
+        this.session = session;
+        Kind = kind;
+        Title = title;
+        PickRegion = pickRegion;
+        current = session.ReadRegion(kind);
+        (X, Y, Width, Height) = current;
+        Edit = new UiCommand(_ =>
+        {
+            if (IsEditing)
+            {
+                Cancel();
+                return;
+            }
+
+            (X, Y, Width, Height) = current;
+            draftTarget = session.Target;
+            Notify();
+        }, () => session.CanEditRegion(Kind));
+        CancelEdit = new UiCommand(_ => Cancel());
+        Apply = new UiCommand(_ => ApplyDraft());
+    }
+
+    public RecognitionRegion Kind { get; }
+    public string Title { get; }
+    public string Summary => $"（{current.X}，{current.Y}）{current.Width} × {current.Height} px";
+    public bool IsEditing => draftTarget is not null;
+    public int X { get; set; }
+    public int Y { get; set; }
+    public int Width { get; set; }
+    public int Height { get; set; }
+    public string? Error { get; private set; }
+    public ICommand PickRegion { get; }
+    public UiCommand Edit { get; }
+    public ICommand CancelEdit { get; }
+    public ICommand Apply { get; }
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void Refresh()
+    {
+        var region = session.ReadRegion(Kind);
+        var changed = region != current;
+        current = region;
+        if (IsEditing && (changed || !session.CanEditRegion(Kind) || session.Target != draftTarget))
+            Cancel();
+        else if (changed)
+            Notify(nameof(Summary));
+        Edit.Requery();
+    }
+
+    internal void Cancel()
+    {
+        if (!IsEditing)
+            return;
+
+        draftTarget = null;
+        Error = null;
+        Notify();
+    }
+
+    private void ApplyDraft()
+    {
+        Refresh();
+        if (!IsEditing)
+            return;
+
+        var draft = new WindowRegion(X, Y, Width, Height);
+        Error = draft == draft.Normalize()
+            ? session.ApplyRegion(Kind, draft)
+            : $"检测区域须在 {WindowRegion.ReferenceWidth} × {WindowRegion.ReferenceHeight} 内。";
+        if (Error is null)
+            Cancel();
+        else
+            Notify(nameof(Error));
+    }
+
+    private void Notify(string? property = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(property));
+}

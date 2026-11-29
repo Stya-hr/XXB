@@ -1,0 +1,213 @@
+using System.Runtime.InteropServices;
+using XXB.Core.Abstractions;
+using XXB.Core.Fishing;
+
+namespace XXB.Windows.Input;
+
+public sealed class FishingInput
+{
+    private nint backgroundWindow;
+    private uint backgroundProcess;
+    private bool mouseDown;
+    private bool staminaDown;
+    private MovementKeys movement;
+    public bool IsLeftHeld => mouseDown;
+
+    public static bool IsForeground(CapturedFrame frame) =>
+        IsTarget(frame.Window, frame.ProcessId) && GetForegroundWindow() == frame.Window;
+
+    public void Apply(CapturedFrame frame, FishingAction action, bool safeMode, bool backgroundReel)
+    {
+        if (action.Kind == ActionKind.ReleaseLeft)
+        {
+            ReleaseMouse();
+            return;
+        }
+        if (safeMode || !IsTarget(frame.Window, frame.ProcessId))
+        {
+            ReleaseAll();
+            return;
+        }
+        if (action.ReelOnly && backgroundReel)
+        {
+            if (mouseDown)
+                ReleaseMouse();
+            if (action.Kind == ActionKind.PressLeft && backgroundWindow == 0 &&
+                PostMessage(frame.Window, 0x0201, 1, 0))
+            {
+                backgroundWindow = frame.Window;
+                backgroundProcess = frame.ProcessId;
+            }
+            return;
+        }
+        if (!IsForeground(frame))
+        {
+            ReleaseAll();
+            return;
+        }
+        switch (action.Kind)
+        {
+            case ActionKind.Move:
+                SendMouse(1, action.X, action.Y);
+                break;
+            case ActionKind.Forward:
+                SetForward(frame, true, false);
+                break;
+            case ActionKind.PressLeft when !mouseDown:
+                if (backgroundWindow != 0)
+                    ReleaseMouse();
+                mouseDown = SendMouse(2);
+                break;
+        }
+    }
+
+    public bool ClickBackground(CapturedFrame frame, WindowRegion region, bool safeMode)
+    {
+        if (safeMode || !IsTarget(frame.Window, frame.ProcessId))
+            return false;
+
+        var (x, y) = RegionCenterClientPoint(region, frame.Width, frame.Height);
+        var coordinates = (nint)((y << 16) | (x & 0xFFFF));
+        if (!PostMessage(frame.Window, 0x0201, (nint)1, coordinates))
+            return false;
+
+        return PostMessage(frame.Window, 0x0202, 0, coordinates);
+    }
+
+    public bool ClickRegion(CapturedFrame frame, WindowRegion region, bool safeMode, bool backgroundClick)
+    {
+        if (backgroundClick)
+            return ClickBackground(frame, region, safeMode);
+        if (safeMode || !IsTarget(frame.Window, frame.ProcessId) || !IsForeground(frame))
+            return false;
+
+        var (x, y) = RegionCenterClientPoint(region, frame.Width, frame.Height);
+        var point = new NativePoint { X = x, Y = y };
+        if (!ClientToScreen(frame.Window, ref point) || !SetCursorPos(point.X, point.Y) ||
+            !IsForeground(frame))
+            return false;
+
+        if (!SendMouse(2))
+            return false;
+        try { return true; }
+        finally { SendMouse(4); }
+    }
+
+    internal static (int X, int Y) RegionCenterClientPoint(WindowRegion region, int frameWidth, int frameHeight)
+    {
+        if (frameWidth <= 0)
+            throw new ArgumentOutOfRangeException(nameof(frameWidth));
+        if (frameHeight <= 0)
+            throw new ArgumentOutOfRangeException(nameof(frameHeight));
+
+        region = region.Normalize();
+        var referenceX = region.X + region.Width / 2;
+        var referenceY = region.Y + region.Height / 2;
+        var x = (int)((long)referenceX * frameWidth / WindowRegion.ReferenceWidth);
+        var y = (int)((long)referenceY * frameHeight / WindowRegion.ReferenceHeight);
+        return (Math.Clamp(x, 0, frameWidth - 1), Math.Clamp(y, 0, frameHeight - 1));
+    }
+
+    public void SetForward(CapturedFrame frame, bool enabled, bool safeMode) =>
+        SetMovement(frame, enabled ? MovementKeys.Forward : MovementKeys.None, safeMode);
+
+    public void SetMovement(CapturedFrame frame, MovementKeys keys, bool safeMode) =>
+        UpdateMovement(!safeMode && IsForeground(frame) ? keys : MovementKeys.None);
+
+    public void ReleaseForward() => UpdateMovement(MovementKeys.None);
+
+    private void UpdateMovement(MovementKeys requested)
+    {
+        UpdateKey(MovementKeys.Forward, 0x11, requested);
+        UpdateKey(MovementKeys.Left, 0x1E, requested);
+        UpdateKey(MovementKeys.Back, 0x1F, requested);
+        UpdateKey(MovementKeys.Right, 0x20, requested);
+    }
+
+    private void UpdateKey(MovementKeys key, ushort scan, MovementKeys requested)
+    {
+        var down = (requested & key) != 0;
+        if (down == ((movement & key) != 0))
+            return;
+        if (SendKey(scan, up: !down))
+            movement = down ? movement | key : movement & ~key;
+    }
+
+    public void ReleaseMouse()
+    {
+        if (mouseDown)
+        {
+            SendMouse(4);
+            mouseDown = false;
+        }
+        if (backgroundWindow != 0)
+        {
+            if (IsTarget(backgroundWindow, backgroundProcess))
+                PostMessage(backgroundWindow, 0x0202, 0, 0);
+            backgroundWindow = 0;
+            backgroundProcess = 0;
+        }
+    }
+
+    public void ReleaseAll()
+    {
+        ReleaseForward();
+        ReleaseMouse();
+        ReleaseStamina();
+    }
+
+    public bool PressStamina(CapturedFrame frame, bool safeMode)
+    {
+        if (!safeMode && IsForeground(frame) && !staminaDown)
+            staminaDown = SendKey(0x2C, up: false);
+        return staminaDown;
+    }
+
+    public void ReleaseStamina()
+    {
+        if (staminaDown && SendKey(0x2C, up: true))
+            staminaDown = false;
+    }
+
+    private static bool IsTarget(nint handle, uint processId) =>
+        handle != 0 && processId != 0 && IsWindow(handle) &&
+        GetWindowThreadProcessId(handle, out var actual) != 0 && actual == processId;
+
+    private static bool SendMouse(uint flags, int x = 0, int y = 0) =>
+        Send(new NativeInput { Payload = new InputUnion { Mouse = new MouseInput { X = x, Y = y, Flags = flags } } });
+
+    private static bool SendKey(ushort scan, bool up) => Send(new NativeInput
+    {
+        Type = 1,
+        Payload = new InputUnion { Keyboard = new KeyboardInput { Scan = scan, Flags = up ? 10u : 8u } }
+    });
+
+    private static bool Send(NativeInput input) => SendInput(1, [input], Marshal.SizeOf<NativeInput>()) == 1;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeInput { public uint Type; public InputUnion Payload; }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion
+    {
+        [FieldOffset(0)] public MouseInput Mouse;
+        [FieldOffset(0)] public KeyboardInput Keyboard;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInput { public int X, Y; public uint Data, Flags, Time; public nint Extra; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KeyboardInput { public ushort Key, Scan; public uint Flags, Time; public nint Extra; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint { public int X, Y; }
+
+    [DllImport("user32.dll")] private static extern uint SendInput(uint count, NativeInput[] input, int size);
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref NativePoint point);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern bool IsWindow(nint handle);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint handle, out uint id);
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")] private static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);
+}
