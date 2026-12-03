@@ -381,22 +381,39 @@ internal static partial class Program
             Check(correction is { IsVisible: true } && apply is { IsVisible: true },
                 "drag correction and apply actions are visible on the Cast page");
 
-            var sourceField = typeof(WorkingSession).GetField("calibrationSource",
+            var runField = typeof(WorkingSession).GetField("calibrationRun",
                 BindingFlags.Instance | BindingFlags.NonPublic)
                 ?? throw new InvalidOperationException("Calibration cancellation state was not found.");
-            using var source = new CancellationTokenSource();
-            sourceField.SetValue(session, source);
-            typeof(WorkbenchViewModel).GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(viewModel, null);
-            window.UpdateLayout();
-            Check(viewModel.ToggleCalibration.CanExecute(null) &&
-                viewModel.CalibrationLabel == "取消拖动修正" &&
-                correction?.Content as string == "取消拖动修正",
-                "running drag correction remains cancellable from the Cast page");
-            viewModel.ToggleCalibration.Execute(null);
-            Check(source.IsCancellationRequested,
-                "the active drag correction action cancels its session token");
-            sourceField.SetValue(session, null);
+            var run = Activator.CreateInstance(runField.FieldType, nonPublic: true)
+                ?? throw new InvalidOperationException("Calibration run state could not be created.");
+            var source = (CancellationTokenSource?)runField.FieldType
+                .GetProperty("Source", BindingFlags.Instance | BindingFlags.Public)?.GetValue(run)
+                ?? throw new InvalidOperationException("Calibration run cancellation source was not found.");
+            var completion = (TaskCompletionSource?)runField.FieldType
+                .GetProperty("Completion", BindingFlags.Instance | BindingFlags.Public)?.GetValue(run)
+                ?? throw new InvalidOperationException("Calibration run completion state was not found.");
+            runField.SetValue(session, run);
+            try
+            {
+                typeof(WorkbenchViewModel).GetMethod("Refresh", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .Invoke(viewModel, null);
+                window.UpdateLayout();
+                Check(viewModel.ToggleCalibration.CanExecute(null) &&
+                    viewModel.CalibrationLabel == "取消拖动修正" &&
+                    correction?.Content as string == "取消拖动修正",
+                    "running drag correction remains cancellable from the Cast page");
+                viewModel.ToggleCalibration.Execute(null);
+                Check(source.IsCancellationRequested,
+                    "the active drag correction action cancels its session token");
+            }
+            finally
+            {
+                if (!source.IsCancellationRequested)
+                    source.Cancel();
+                runField.SetValue(session, null);
+                source.Dispose();
+                completion.SetResult();
+            }
 
             TestRecognitionStatisticsPresentation();
             window.Close();

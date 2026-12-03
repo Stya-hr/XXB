@@ -27,7 +27,5 @@ jobs:
             ${{ runner.os }}-nuget-
       - name: Restore
         run: dotnet restore XXB.slnx
-      - name: Build Desktop
-        run: dotnet build src/Desktop/Desktop.csproj --configuration Release --no-restore
       - name: Run unit tests
         run: dotnet test tests/Tests/Tests.csproj --configuration Release --no-restore --filter "TestCategory=Unit"

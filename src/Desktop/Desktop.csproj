@@ -17,6 +17,9 @@
     <Resource Include="Assets/FishingTutorial.png" />
     <ProjectReference Include="../Core/Core.csproj" />
     <ProjectReference Include="../Windows/Windows.csproj" />
+    <Content Include="Assets/Flowers/**/*"
+             Link="assets/flowers/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../../assets/local/**/*" Exclude="../../assets/local/templates/红线*.png"
              Link="assets/%(RecursiveDir)%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

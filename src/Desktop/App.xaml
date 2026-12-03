@@ -10,6 +10,7 @@
                 <ResourceDictionary Source="Views/RunView.xaml" />
                 <ResourceDictionary Source="Views/FishingView.xaml" />
                 <ResourceDictionary Source="Views/RecognitionView.xaml" />
+                <ResourceDictionary Source="Views/FlowerHybridizationView.xaml" />
                 <ResourceDictionary Source="Views/DebugView.xaml" />
                 <ResourceDictionary Source="Views/SettingsView.xaml" />
             </ResourceDictionary.MergedDictionaries>

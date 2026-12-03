@@ -13,6 +13,8 @@ publish/
 .planning/
 /Run-Development.cmd
 /artifacts/
+/src/**/artifacts/
+/tests/**/artifacts/
 /data/
 /src/Launcher/
 /src/NvidiaInstaller/

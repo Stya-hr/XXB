@@ -1,0 +1,278 @@
+<UserControl x:Class="XXB.Desktop.Views.FlowerHybridizationBoard"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             AutomationProperties.AutomationId="FlowerHybridizationContent">
+    <Grid HorizontalAlignment="Stretch">
+        <Grid.Resources>
+            <DataTemplate x:Key="RecipeConnectorTemplate">
+                <Canvas Width="{Binding DataContext.Width, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                        Height="{Binding DataContext.Height, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                        IsHitTestVisible="False">
+                    <Line X1="{Binding ParentA.CenterX}" Y1="{Binding ParentA.BottomY}"
+                          X2="{Binding ParentA.CenterX}" Y2="{Binding BusY}"
+                          Stroke="{DynamicResource Muted}" StrokeThickness="1.25" />
+                    <Line X1="{Binding ParentB.CenterX}" Y1="{Binding ParentB.BottomY}"
+                          X2="{Binding ParentB.CenterX}" Y2="{Binding BusY}"
+                          Stroke="{DynamicResource Muted}" StrokeThickness="1.25" />
+                    <Line X1="{Binding ParentA.CenterX}" Y1="{Binding BusY}"
+                          X2="{Binding ParentB.CenterX}" Y2="{Binding BusY}"
+                          Stroke="{DynamicResource Muted}" StrokeThickness="1.25" />
+                    <Line X1="{Binding Result.CenterX}" Y1="{Binding BusY}"
+                          X2="{Binding Result.CenterX}" Y2="{Binding Result.Top}"
+                          Stroke="{DynamicResource Muted}" StrokeThickness="1.25" />
+                </Canvas>
+            </DataTemplate>
+            <DataTemplate x:Key="RecipeFlowerTemplate">
+                <Button DataContext="{Binding Color}" Width="48" Height="52" Padding="0"
+                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                        Style="{StaticResource QuietButton}" Click="OnRecipeNodeSelected"
+                        ToolTip="{Binding Name}" AutomationProperties.Name="{Binding Name}">
+                    <StackPanel Width="48" HorizontalAlignment="Center">
+                        <Border Width="34" Height="34" HorizontalAlignment="Center"
+                                Background="{Binding Backplate}" CornerRadius="17">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+                                    <Setter Property="BorderThickness" Value="1" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                            <Setter Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                            <Setter Property="BorderThickness" Value="3" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <Image Source="{Binding Image}" MaxWidth="28" MaxHeight="28"
+                                   Stretch="Uniform" HorizontalAlignment="Stretch"
+                                   VerticalAlignment="Stretch"
+                                   Loaded="OnFlowerImageLoaded" />
+                        </Border>
+                        <TextBlock Text="{Binding Name}" Width="48" Height="15" Margin="0,1,0,0"
+                                   FontSize="9" TextWrapping="Wrap" TextAlignment="Center">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+                                    <Setter Property="FontWeight" Value="Normal" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </StackPanel>
+                </Button>
+            </DataTemplate>
+            <DataTemplate x:Key="RecipeDiagramTemplate">
+                <Grid Width="{Binding Width}" Height="{Binding Height}"
+                      HorizontalAlignment="Left">
+                    <ItemsControl ItemsSource="{Binding Connectors}" Width="{Binding Width}"
+                                  Height="{Binding Height}" IsHitTestVisible="False">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <Canvas Width="{Binding Width}" Height="{Binding Height}" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemContainerStyle>
+                            <Style TargetType="ContentPresenter">
+                                <Setter Property="Canvas.Left" Value="0" />
+                                <Setter Property="Canvas.Top" Value="0" />
+                            </Style>
+                        </ItemsControl.ItemContainerStyle>
+                        <ItemsControl.ItemTemplate>
+                            <StaticResource ResourceKey="RecipeConnectorTemplate" />
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <ItemsControl ItemsSource="{Binding Nodes}" Width="{Binding Width}"
+                                  Height="{Binding Height}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <Canvas Width="{Binding Width}" Height="{Binding Height}" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemContainerStyle>
+                            <Style TargetType="ContentPresenter">
+                                <Setter Property="Canvas.Left" Value="{Binding Left}" />
+                                <Setter Property="Canvas.Top" Value="{Binding Top}" />
+                            </Style>
+                        </ItemsControl.ItemContainerStyle>
+                        <ItemsControl.ItemTemplate>
+                            <StaticResource ResourceKey="RecipeFlowerTemplate" />
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Grid>
+            </DataTemplate>
+            <DataTemplate x:Key="FamilyCardTemplate">
+                <Border Width="{Binding CardWidth}" Padding="8" HorizontalAlignment="Left"
+                        Background="{DynamicResource Paper}" BorderBrush="{DynamicResource Line}"
+                        BorderThickness="1" CornerRadius="4">
+                    <StackPanel>
+                        <TextBlock Text="{Binding Family}" FontSize="14" FontWeight="SemiBold"
+                                   Margin="0,0,0,6" />
+                        <ContentControl Content="{Binding Diagram}"
+                                        ContentTemplate="{StaticResource RecipeDiagramTemplate}" />
+                    </StackPanel>
+                </Border>
+            </DataTemplate>
+            <DataTemplate x:Key="CategoryTemplate">
+                <StackPanel Margin="0,0,0,14">
+                    <TextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold"
+                               Margin="0,0,0,10" />
+                    <ItemsControl ItemsSource="{Binding Cards}">
+                        <ItemsControl.ItemContainerStyle>
+                            <Style TargetType="ContentPresenter">
+                                <Setter Property="Margin" Value="0,0,8,8" />
+                            </Style>
+                        </ItemsControl.ItemContainerStyle>
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><WrapPanel HorizontalAlignment="Left" /></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <StaticResource ResourceKey="FamilyCardTemplate" />
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </DataTemplate>
+        </Grid.Resources>
+
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,12" LastChildFill="True">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button Content="杂交模拟计算" Margin="0,0,8,0"
+                        Click="OnToggleBoard" AutomationProperties.Name="杂交模拟计算" />
+                <Button Style="{StaticResource IconButton}" Content="&#xE74D;"
+                        FontFamily="Segoe MDL2 Assets" Visibility="{Binding BoardVisibility}"
+                        ToolTip="清空棋盘" AutomationProperties.Name="清空棋盘" Click="OnClearBoard" />
+            </StackPanel>
+            <TextBlock Text="花朵杂交" Style="{StaticResource PageTitle}" />
+        </DockPanel>
+
+        <Grid Grid.Row="1">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          Visibility="{Binding RecipeOverviewVisibility}">
+                <ItemsControl ItemsSource="{Binding CategoryGroups}"
+                              AutomationProperties.AutomationId="FlowerRecipeCategories"
+                              ItemTemplate="{StaticResource CategoryTemplate}" />
+            </ScrollViewer>
+
+            <Grid x:Name="BoardLayout" Visibility="{Binding BoardVisibility}"
+                  AutomationProperties.AutomationId="FlowerHybridizationResponsiveLayout">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="280" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <Grid x:Name="FamilyPanel" Grid.Row="0" Grid.Column="0" Margin="0,0,12,0"
+                      AutomationProperties.AutomationId="FlowerFamilyPanel">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Text="花种" Style="{StaticResource SectionTitle}" Margin="0,0,0,8" />
+                    <ComboBox Grid.Row="1" ItemsSource="{Binding FlowerFamilies}"
+                              SelectedItem="{Binding SelectedFamily, Mode=TwoWay}"
+                              AutomationProperties.AutomationId="FlowerFamilyPicker" />
+                    <ScrollViewer Grid.Row="2" Margin="0,12,0,0"
+                                  HorizontalScrollBarVisibility="Auto"
+                                  VerticalScrollBarVisibility="Auto"
+                                  AutomationProperties.AutomationId="FlowerSelectedFamilyCardViewport">
+                        <ContentControl Content="{Binding SelectedCard}"
+                                        ContentTemplate="{StaticResource FamilyCardTemplate}"
+                                        HorizontalContentAlignment="Stretch"
+                                        AutomationProperties.AutomationId="FlowerSelectedFamilyCard" />
+                    </ScrollViewer>
+                </Grid>
+
+                <Grid x:Name="BoardPanel" Grid.Row="0" Grid.Column="1"
+                      AutomationProperties.AutomationId="FlowerSimulationPanel">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <StackPanel Grid.Row="0" AutomationProperties.Name="花田棋盘统计">
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="判定次数" Style="{StaticResource Supporting}" />
+                            <TextBlock Grid.Column="1" Text="{Binding TotalJudgments}"
+                                       FontSize="20" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Accent}"
+                                       AutomationProperties.AutomationId="FlowerHybridizationTotalJudgments" />
+                        </Grid>
+                        <Grid Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="已种花株" Style="{StaticResource Supporting}" />
+                            <TextBlock Grid.Column="1" Text="{Binding OccupiedLabel}"
+                                       AutomationProperties.AutomationId="FlowerHybridizationOccupiedCount" />
+                        </Grid>
+                    </StackPanel>
+                    <Grid x:Name="BoardViewport" Grid.Row="1"
+                          SizeChanged="OnBoardViewportSizeChanged"
+                          AutomationProperties.AutomationId="FlowerHybridizationBoardViewport">
+                        <ItemsControl x:Name="BoardGrid" Width="0" Height="0"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      ItemsSource="{Binding Cells}"
+                                      AutomationProperties.Name="花田棋盘"
+                                      AutomationProperties.AutomationId="FlowerHybridizationBoard">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Rows="8" Columns="8" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Padding="0" Margin="0" BorderThickness="0"
+                                            HorizontalContentAlignment="Stretch"
+                                            VerticalContentAlignment="Stretch"
+                                            Style="{StaticResource QuietButton}" Click="OnCellClicked"
+                                            ToolTip="{Binding AccessibleName}"
+                                            AutomationProperties.Name="{Binding AccessibleName}">
+                                        <Border Background="{Binding FlowerBrush}"
+                                                BorderBrush="{DynamicResource Line}" BorderThickness="0.5">
+                                            <Grid>
+                                                <Image Source="{Binding FlowerImage}" MaxWidth="46" MaxHeight="46"
+                                                       Stretch="Uniform" HorizontalAlignment="Stretch"
+                                                       VerticalAlignment="Stretch" Loaded="OnFlowerImageLoaded" />
+                                                <TextBlock Text="{Binding FlowerLabel}"
+                                                           Foreground="{Binding FlowerTextBrush}"
+                                                           FontSize="9" FontWeight="SemiBold"
+                                                           TextWrapping="Wrap" TextAlignment="Center"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                           Margin="2" Visibility="{Binding FallbackVisibility}" />
+                                                <TextBlock Text="{Binding CountLabel}"
+                                                           Foreground="{DynamicResource Ink}" FontSize="13"
+                                                           FontWeight="Bold" HorizontalAlignment="Left"
+                                                           VerticalAlignment="Top" Margin="3,1,0,0"
+                                                           Visibility="{Binding CountVisibility}">
+                                                    <TextBlock.Effect>
+                                                        <DropShadowEffect Color="White" BlurRadius="2"
+                                                                          ShadowDepth="0" Opacity="1" />
+                                                    </TextBlock.Effect>
+                                                </TextBlock>
+                                            </Grid>
+                                        </Border>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </Grid>
+                </Grid>
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

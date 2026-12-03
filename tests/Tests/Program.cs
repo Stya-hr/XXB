@@ -139,7 +139,10 @@ internal static partial class Program
 
     private static void TestFirstRunNotice()
     {
-        const string expectedMessage = "XXB 是免费的独立开源项目，在github上即可免费下载。";
+        const string expectedMessage =
+            "XXB 是免费开源的独立项目，可从 GitHub 获取。\n\n" +
+            "本项目仅供技术学习与个人研究使用。使用前，请自行核对相关游戏的用户协议、平台规则及适用法律法规，确认使用本软件符合相关规定。" +
+            "使用本软件可能产生的风险（包括但不限于账号封禁）由使用者自行承担；作者不承担因此产生的赔偿或补偿责任，也不提供申诉协助。";
         var root = Path.Combine(AppContext.BaseDirectory, $"first-run-notice-{Guid.NewGuid():N}");
         var store = new PortableStore(root);
         try
@@ -162,12 +165,13 @@ internal static partial class Program
             app.InitializeComponent();
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             var dialog = new FirstRunNoticeDialog();
-            Check(dialog.NoticeMessage == expectedMessage, "notice displays only the requested sentence");
+            Check(dialog.Title == "XXB 使用须知" && dialog.NoticeMessage == expectedMessage,
+                "notice displays the title and complete use notice");
             Check(dialog.Width == 520 && dialog.SizeToContent == SizeToContent.Height &&
                 dialog.ResizeMode == ResizeMode.NoResize,
                 "notice sizes to its wrapped content without a maximize control");
-            Check(Equals(((Button)dialog.FindName("AcknowledgeButton")!).Content, "知道了") &&
-                Equals(((Button)dialog.FindName("DeclineButton")!).Content, "我不知道"),
+            Check(Equals(((Button)dialog.FindName("AcknowledgeButton")!).Content, "我已知悉，继续") &&
+                Equals(((Button)dialog.FindName("DeclineButton")!).Content, "退出软件"),
                 "notice exposes explicit continue and decline choices");
             var acknowledgeButton = (Button)dialog.FindName("AcknowledgeButton")!;
             var declineButton = (Button)dialog.FindName("DeclineButton")!;

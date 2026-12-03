@@ -11,6 +11,7 @@ public partial class MainWindow : WorkbenchWindow
 {
     private string? previousPage;
     private PreviewWindow? previewWindow;
+    private FlowerHybridizationBoard? flowerHybridizationBoard;
 
     public MainWindow()
     {
@@ -31,6 +32,7 @@ public partial class MainWindow : WorkbenchWindow
             previousPage = viewModel.Page;
             viewModel.PropertyChanged += OnViewModelChanged;
             viewModel.PreviewRegionRequested += OnPreviewRegionRequested;
+            UpdatePageContent(viewModel);
             UpdatePreviewWindow(viewModel);
             RestoreModuleHotkeys(viewModel);
         }
@@ -54,7 +56,27 @@ public partial class MainWindow : WorkbenchWindow
             previousPage = viewModel.Page;
             PageScroll.ScrollToTop();
         }
+        UpdatePageContent(viewModel);
         UpdatePreviewWindow(viewModel);
+    }
+
+    private void UpdatePageContent(WorkbenchViewModel viewModel)
+    {
+        if (viewModel.Page == "FlowerHybridization")
+        {
+            if (flowerHybridizationBoard is null)
+            {
+                flowerHybridizationBoard = new FlowerHybridizationBoard();
+                FlowerHybridizationHost.Content = flowerHybridizationBoard;
+            }
+
+            StandardPageContent.Visibility = Visibility.Collapsed;
+            FlowerHybridizationHost.Visibility = Visibility.Visible;
+            return;
+        }
+
+        StandardPageContent.Visibility = Visibility.Visible;
+        FlowerHybridizationHost.Visibility = Visibility.Collapsed;
     }
 
     private void UpdatePreviewWindow(WorkbenchViewModel viewModel)
