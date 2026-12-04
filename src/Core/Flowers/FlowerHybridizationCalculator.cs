@@ -52,7 +52,10 @@ public enum FlowerColorId
     NightStar,
     Saffron,
     BlueAndWhite,
-    BabyBlue
+    BabyBlue,
+    Frostwhite,
+    JadeGold,
+    PinkSunset
 }
 
 public enum FlowerCategoryId
@@ -163,7 +166,7 @@ public static class FlowerCatalog
             [FlowerColorId.Sunset] = "炽霞",
             [FlowerColorId.Orange] = "橙",
             [FlowerColorId.Canary] = "雀黄",
-            [FlowerColorId.Amethyst] = "紫水晶",
+            [FlowerColorId.Amethyst] = "嫣紫",
             [FlowerColorId.Coral] = "浅粉",
             [FlowerColorId.SkyBlue] = "淡蓝",
             [FlowerColorId.RosePink] = "绯粉",
@@ -171,10 +174,13 @@ public static class FlowerCatalog
             [FlowerColorId.Fuchsia] = "嫣红",
             [FlowerColorId.Primrose] = "鹅黄",
             [FlowerColorId.Twilight] = "嫣夜",
-            [FlowerColorId.NightStar] = "夜星",
-            [FlowerColorId.Saffron] = "藏红花",
+            [FlowerColorId.NightStar] = "星什",
+            [FlowerColorId.Saffron] = "炽金",
             [FlowerColorId.BlueAndWhite] = "蓝白",
-            [FlowerColorId.BabyBlue] = "宝蓝"
+            [FlowerColorId.BabyBlue] = "宝蓝",
+            [FlowerColorId.Frostwhite] = "寒霜",
+            [FlowerColorId.JadeGold] = "玉金",
+            [FlowerColorId.PinkSunset] = "霞粉"
         };
 
     public static IReadOnlyList<FlowerFamilyDefinition> Families => families;
@@ -216,6 +222,7 @@ public static class FlowerHybridizationRules
         new(FlowerFamilyId.Amaryllis, FlowerColorId.Canary, FlowerColorId.Canary, FlowerColorId.Lime),
         new(FlowerFamilyId.Dahlia, FlowerColorId.Yellow, FlowerColorId.Teal, FlowerColorId.Cream),
         new(FlowerFamilyId.Dahlia, FlowerColorId.Yellow, FlowerColorId.Orange, FlowerColorId.PastelPink),
+        new(FlowerFamilyId.Dahlia, FlowerColorId.Cream, FlowerColorId.PastelPink, FlowerColorId.Blush),
         new(FlowerFamilyId.Dahlia, FlowerColorId.PastelPink, FlowerColorId.PastelPink, FlowerColorId.Amethyst),
         new(FlowerFamilyId.Bellflower, FlowerColorId.White, FlowerColorId.White, FlowerColorId.Coral),
         new(FlowerFamilyId.Bellflower, FlowerColorId.Yellow, FlowerColorId.Teal, FlowerColorId.SkyBlue),
@@ -224,19 +231,25 @@ public static class FlowerHybridizationRules
         new(FlowerFamilyId.Violet, FlowerColorId.Purple, FlowerColorId.Pink, FlowerColorId.Fuchsia),
         new(FlowerFamilyId.Violet, FlowerColorId.Pink, FlowerColorId.Teal, FlowerColorId.Primrose),
         new(FlowerFamilyId.Violet, FlowerColorId.Purple, FlowerColorId.Fuchsia, FlowerColorId.Twilight),
+        new(FlowerFamilyId.Violet, FlowerColorId.Twilight, FlowerColorId.Twilight, FlowerColorId.BlackVelvet),
         new(FlowerFamilyId.Violet, FlowerColorId.Primrose, FlowerColorId.Twilight, FlowerColorId.NightStar),
         new(FlowerFamilyId.Canna, FlowerColorId.Red, FlowerColorId.Orange, FlowerColorId.Blush),
         new(FlowerFamilyId.Canna, FlowerColorId.Yellow, FlowerColorId.Yellow, FlowerColorId.Saffron),
+        new(FlowerFamilyId.Canna, FlowerColorId.Saffron, FlowerColorId.Saffron, FlowerColorId.JadeGold),
+        new(FlowerFamilyId.Canna, FlowerColorId.Blush, FlowerColorId.JadeGold, FlowerColorId.Champagne),
         new(FlowerFamilyId.Portulaca, FlowerColorId.Purple, FlowerColorId.White, FlowerColorId.Fuchsia),
         new(FlowerFamilyId.Portulaca, FlowerColorId.Purple, FlowerColorId.Yellow, FlowerColorId.Tangerine),
         new(FlowerFamilyId.Portulaca, FlowerColorId.White, FlowerColorId.Fuchsia, FlowerColorId.Blush),
+        new(FlowerFamilyId.Portulaca, FlowerColorId.Yellow, FlowerColorId.Blush, FlowerColorId.Sunset),
+        new(FlowerFamilyId.Portulaca, FlowerColorId.Blush, FlowerColorId.Blush, FlowerColorId.PinkSunset),
         new(FlowerFamilyId.Agapanthus, FlowerColorId.Blue, FlowerColorId.White, FlowerColorId.BlueAndWhite),
         new(FlowerFamilyId.Agapanthus, FlowerColorId.Purple, FlowerColorId.White, FlowerColorId.Blush),
         new(FlowerFamilyId.Agapanthus, FlowerColorId.White, FlowerColorId.BlueAndWhite, FlowerColorId.BabyBlue),
         new(FlowerFamilyId.Agapanthus, FlowerColorId.Purple, FlowerColorId.Blush, FlowerColorId.BlackVelvet),
         new(FlowerFamilyId.WinterAdonis, FlowerColorId.Orange, FlowerColorId.White, FlowerColorId.Cream),
         new(FlowerFamilyId.WinterAdonis, FlowerColorId.Red, FlowerColorId.White, FlowerColorId.Blush),
-        new(FlowerFamilyId.WinterAdonis, FlowerColorId.White, FlowerColorId.Cream, FlowerColorId.SkyBlue)
+        new(FlowerFamilyId.WinterAdonis, FlowerColorId.White, FlowerColorId.Cream, FlowerColorId.SkyBlue),
+        new(FlowerFamilyId.WinterAdonis, FlowerColorId.White, FlowerColorId.SkyBlue, FlowerColorId.Frostwhite)
     ]);
 
     public static IReadOnlyList<FlowerHybridRecipe> Recipes => recipes;

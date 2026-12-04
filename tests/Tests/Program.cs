@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -531,9 +532,10 @@ internal static partial class Program
         });
         var messages = new List<int>();
         var clickCoordinates = new List<(int X, int Y)>();
+        var buttonCoordinates = new List<(int Message, int X, int Y)>();
         window.AddHook(ObserveMessage);
         var input = new FishingInput();
-        var frame = new CapturedFrame(1, 1, 1, new byte[4], window.Handle, (uint)Environment.ProcessId);
+        var frame = new CapturedFrame(1, 1920, 1080, new byte[4], window.Handle, (uint)Environment.ProcessId);
         var newCatchRegion = new WindowRegion(422, 734, 1075, 335);
         var press = new FishingAction(ActionKind.PressLeft, ReelOnly: true);
         try
@@ -549,17 +551,22 @@ internal static partial class Program
                 "safe mode and a mismatched process block new-catch background clicks");
             PumpUntil(() => messages.Count > 0, 100);
             Check(messages.Count == 0, "safety, window identity and reel-only gates block native input");
+            Check(!FishingInput.IsForeground(frame), "the reel target window is not foreground");
             input.Apply(frame, press, safeMode: false, backgroundReel: true);
             input.Apply(frame, press, safeMode: false, backgroundReel: true);
             input.ReleaseAll();
             Check(PumpUntil(() => messages.Count >= 2, 2000) && messages.SequenceEqual([0x0201, 0x0202]),
                 "background reel posts one left button down and releases it");
+            Check(buttonCoordinates.SequenceEqual([(0x0201, 960, 540), (0x0202, 960, 540)]),
+                "background reel posts down and up at the same target-client center while unfocused");
             clickCoordinates.Clear();
+            buttonCoordinates.Clear();
             Check(input.ClickRegion(frame with { Width = 1920, Height = 1080 }, newCatchRegion,
                     safeMode: false, backgroundClick: true) &&
                 PumpUntil(() => messages.Count >= 4, 2000) &&
                 messages.TakeLast(2).SequenceEqual([0x0201, 0x0202]) &&
-                clickCoordinates.SequenceEqual([(959, 901)]),
+                clickCoordinates.SequenceEqual([(959, 901)]) &&
+                buttonCoordinates.SequenceEqual([(0x0201, 959, 901), (0x0202, 959, 901)]),
                 "new-catch background click posts a down/up pair at the OCR region center");
         }
         finally
@@ -576,7 +583,14 @@ internal static partial class Program
                 if (message == 0x0201)
                 {
                     var packed = unchecked((uint)(long)lParam);
-                    clickCoordinates.Add(((int)(packed & 0xFFFF), (int)((packed >> 16) & 0xFFFF)));
+                    var point = ((int)(packed & 0xFFFF), (int)((packed >> 16) & 0xFFFF));
+                    clickCoordinates.Add(point);
+                    buttonCoordinates.Add((message, point.Item1, point.Item2));
+                }
+                else if (message == 0x0202)
+                {
+                    var packed = unchecked((uint)(long)lParam);
+                    buttonCoordinates.Add((message, (int)(packed & 0xFFFF), (int)((packed >> 16) & 0xFFFF)));
                 }
             }
             return 0;
@@ -2090,6 +2104,9 @@ internal static partial class Program
                     vm.Fishing.SelectedFishingTemplate == "仅识别拉线（后台）" &&
                     !firstRun.FishingOptions.AutoPatrol && !firstRun.FishingOptions.AutoFind &&
                     !firstRun.FishingOptions.Cast && firstRun.FishingOptions.Reel && firstRun.FishingOptions.Stamina &&
+                    firstRun.ReadFishingTemplate("海钓")!.Options.StaminaVision.Region == new WindowRegion(1528, 833, 27, 46) &&
+                    firstRun.ReadFishingTemplate("湖钓")!.Options.StaminaVision.Region == new WindowRegion(1528, 833, 27, 46) &&
+                    firstRun.ReadFishingTemplate("仅识别拉线（后台）")!.Options.StaminaVision.Region == new WindowRegion(1528, 833, 27, 46) &&
                     firstRun.BackgroundReel && firstRun.PatrolMethod == PatrolMethod.Coastline &&
                     firstRun.FishingOptions.Coastline.DockRight == 2.3 &&
                     firstRun.FishingOptions.ReelVision.SegmentPixels == 4 &&
@@ -2105,12 +2122,39 @@ internal static partial class Program
                     firstRun.Region == new WindowRegion(10, 20, 120, 40), "lake preset preserves independent devices and OCR region");
                 vm.DetectionThreshold = 58;
             }
+            var priorSettings = freshStore.Read<JsonElement>("config/settings.json");
+            var staleTemplates = JsonNode.Parse(priorSettings.GetRawText())!.AsObject();
+            var staleTemplateData = staleTemplates["Templates"]!.AsObject();
+            foreach (var name in new[] { "海钓", "湖钓", "仅识别拉线（后台）" })
+            {
+                var template = staleTemplateData["templates"]!.AsArray()
+                    .Single(item => item!["name"]!.GetValue<string>() == name)!;
+                var region = template["params"]!["csharpPreset"]!["Options"]!["StaminaVision"]!["Region"]!.AsObject();
+                region["X"] = 1561;
+                region["Y"] = 886;
+                region["Width"] = 41;
+                region["Height"] = 31;
+            }
+            var currentStamina = staleTemplates["Fishing"]!["StaminaVision"]!["Region"]!.AsObject();
+            currentStamina["X"] = 1500;
+            currentStamina["Y"] = 820;
+            currentStamina["Width"] = 30;
+            currentStamina["Height"] = 40;
+            staleTemplateData["builtinPresetVersion"] = 2;
+            freshStore.Write("config/settings.json", staleTemplates);
             using (var restarted = new WorkingSession(freshStore))
             {
                 var vm = new WorkbenchViewModel(restarted);
                 Check(vm.SelectedFishingTemplate == "湖钓" && vm.Fishing.SelectedFishingTemplate == "湖钓" &&
-                    vm.DetectionThreshold == 58 && vm.TemplateDifferences.Count > 0,
-                    "restart restores the chosen template without losing subsequent edits");
+                    vm.DetectionThreshold == 58 && vm.TemplateDifferences.Count > 0 &&
+                    restarted.FishingOptions.StaminaVision.Region == new WindowRegion(1500, 820, 30, 40) &&
+                    restarted.ReadFishingTemplate("海钓")!.Options.StaminaVision.Region == new WindowRegion(1528, 833, 27, 46) &&
+                    restarted.ReadFishingTemplate("湖钓")!.Options.StaminaVision.Region == new WindowRegion(1528, 833, 27, 46) &&
+                    restarted.ReadFishingTemplate("仅识别拉线（后台）")!.Options.StaminaVision.Region == new WindowRegion(1528, 833, 27, 46) &&
+                    restarted.ReadFishingTemplate("湖钓")!.Options.WhiteLine.OuterRadius == 531 &&
+                    freshStore.Read<JsonElement>("config/settings.json").GetProperty("Templates")
+                        .GetProperty("builtinPresetVersion").GetInt32() == 3,
+                    "restart migrates only stale built-in stamina regions and preserves selected template and current edits");
             }
 
             var upgradeStore = new PortableStore(Path.Combine(root, "version-one"));
@@ -2130,7 +2174,7 @@ internal static partial class Program
                     upgraded.GetInference(InferenceTask.Detection) ==
                         new InferenceOptions(Backend.CPU, 53, "user-fish.onnx") &&
                     !upgraded.FishingOptions.AutoFind && !upgraded.FishingOptions.Cast &&
-                    saved.GetProperty("Templates").GetProperty("builtinPresetVersion").GetInt32() == 2,
+                    saved.GetProperty("Templates").GetProperty("builtinPresetVersion").GetInt32() == 3,
                     "version-one upgrade adds the new preset without restoring settings or changing selection");
             }
 

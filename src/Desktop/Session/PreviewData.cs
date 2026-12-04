@@ -7,6 +7,7 @@ namespace XXB.Desktop.Session;
 [Flags]
 internal enum PreviewMarker
 {
+    None = 0,
     Fish = 1 << 0, Float = 1 << 1, School = 1 << 2, Center = 1 << 3,
     FindRegion = 1 << 4, OcrRegion = 1 << 5, StaminaRegion = 1 << 6,
     BiteRegion = 1 << 7, ReelRegion = 1 << 8, Feet = 1 << 9,
@@ -14,7 +15,7 @@ internal enum PreviewMarker
     All = (1 << 14) - 1
 }
 
-internal sealed record PreviewPreferences(PreviewMarker Markers = PreviewMarker.All, bool PanelOpen = false,
+internal sealed record PreviewPreferences(PreviewMarker Markers = PreviewMarker.None, bool PanelOpen = false,
     bool Topmost = true, double? Left = null, double? Top = null, double Width = 900, double Height = 590);
 
 internal sealed record FishingPreviewFrame(CapturedFrame Frame, FishingDetections Detections, PatrolPreview? Patrol,

@@ -9,7 +9,9 @@ namespace XXB.Desktop.Session;
 internal sealed partial class WorkingSession
 {
     private sealed record FishingTemplateEntry(string Name, JsonElement? Legacy, FishingPreset? Preset);
-    private const int BuiltinPresetVersion = 2;
+    private static readonly WindowRegion BuiltinStaminaRegion = new(1528, 833, 27, 46);
+    private static readonly WindowRegion PreviousBuiltinStaminaRegion = new(1561, 886, 41, 31);
+    private const int BuiltinPresetVersion = 3;
     private const string ReelOnlyTemplateName = "仅识别拉线（后台）";
     private const string DefaultFishingTemplateName = ReelOnlyTemplateName;
 
@@ -20,6 +22,11 @@ internal sealed partial class WorkingSession
         if (savedTemplates is { } document)
             SetFishingTemplates(ReadFishingTemplates(document, out migrateTemplates));
         var version = ReadBuiltinVersion(settings.Templates);
+        if (version < BuiltinPresetVersion)
+        {
+            templates = MigrateBuiltinStaminaRegions(templates);
+            migrateTemplates = true;
+        }
         var builtins = CreateBuiltinPresets(version);
         var addBuiltins = builtins.Length > 0;
         if (addBuiltins)
@@ -54,6 +61,7 @@ internal sealed partial class WorkingSession
             RightEnd = 70,
             MouseScaleX = 3.2,
             Find = new(TurnSpeed: 1500) { GeneralRegion = new(0, 108, 1920, 972) },
+            StaminaVision = new() { Region = BuiltinStaminaRegion },
             WhiteLine = new(OuterRadius: 531, RadiusGrowth: 182, FeetGap: 58, MinimumPoints: 86,
                 MaximumHalfWidth: 35, TopComponents: 2, ResumeTo: 170),
             ReelVision = new() { BiteRegion = new(206, 123, 1531, 724) },
@@ -85,6 +93,29 @@ internal sealed partial class WorkingSession
         }
         return presets.ToArray();
     }
+
+    private static FishingTemplateEntry[] MigrateBuiltinStaminaRegions(IReadOnlyList<FishingTemplateEntry> entries) =>
+        entries.Select(item =>
+        {
+            if (item.Name is not ("海钓" or "湖钓" or ReelOnlyTemplateName) ||
+                item.Preset is not { } preset)
+                return item;
+
+            var stamina = preset.Options.StaminaVision ?? new();
+            if (stamina.Region.Normalize() != PreviousBuiltinStaminaRegion)
+                return item;
+
+            return item with
+            {
+                Preset = preset with
+                {
+                    Options = preset.Options with
+                    {
+                        StaminaVision = stamina with { Region = BuiltinStaminaRegion }
+                    }
+                }
+            };
+        }).ToArray();
 
     private static int ReadBuiltinVersion(JsonElement? document) =>
         document is { ValueKind: JsonValueKind.Object } value &&
@@ -143,6 +174,8 @@ internal sealed partial class WorkingSession
         var candidate = WithFishingPreset(settings with { SelectedFishingTemplate = name }, preset);
         store.Write(SettingsFile, candidate);
         settings = candidate;
+        SyncStaminaWorker();
+        UpdateCapture();
         Log(LogLevel.Normal, "钓鱼", $"已应用模板「{name}」");
         Notify();
     }
@@ -222,6 +255,11 @@ internal sealed partial class WorkingSession
             candidate = WithFishingPreset(candidate, preset);
         store.Write(SettingsFile, candidate);
         settings = candidate;
+        if (preset is not null)
+        {
+            SyncStaminaWorker();
+            UpdateCapture();
+        }
         SetFishingTemplates(updated);
         if (preset is not null)
             Log(LogLevel.Normal, "钓鱼", $"已应用模板「{candidate.SelectedFishingTemplate}」");

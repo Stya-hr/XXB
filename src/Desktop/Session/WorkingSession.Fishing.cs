@@ -9,14 +9,14 @@ namespace XXB.Desktop.Session;
 
 internal sealed partial class WorkingSession
 {
-    private static readonly TimeSpan PostToolStaminaWindow = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan PostToolStaminaInterval = TimeSpan.FromMilliseconds(500);
-    private const int StaminaDetectionHitThreshold = 2;
     private readonly FishingInput input = new();
     private long patrolMovementUntil;
     private bool isReeling;
 
     internal static int NextNewCatchClickIntervalMilliseconds() => Random.Shared.Next(200, 601);
+
+    internal static bool ShouldWaitForFishingWindow(bool safeMode, bool isForeground, bool backgroundReel) =>
+        !safeMode && !isForeground && !backgroundReel;
 
     private async Task RunFishingAsync(CancellationToken cancellationToken, FishingRunLog? runLog = null)
     {
@@ -40,9 +40,6 @@ internal sealed partial class WorkingSession
         var clock = Stopwatch.StartNew();
         var lastClick = TimeSpan.FromSeconds(-1);
         var nextBiteScan = TimeSpan.Zero;
-        using var staminaScanCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        Task<bool>? staminaScan = null;
-        var staminaScanStarted = false;
         var searchDelay = TimeSpan.FromSeconds(options.AutoFind ? findOptions.WaitSeconds : 0);
         var searchCooldown = searchDelay;
         long sequence = 0;
@@ -76,8 +73,7 @@ internal sealed partial class WorkingSession
                     await Task.Delay(40, cancellationToken);
                     continue;
                 }
-                if (!SafeMode && !FishingInput.IsForeground(frame) &&
-                    cycle.Stage != FishingStage.Reel && !(BackgroundReel && cycle.Stage == FishingStage.Bite))
+                if (ShouldWaitForFishingWindow(SafeMode, FishingInput.IsForeground(frame), BackgroundReel))
                 {
                     FishingPreview = null;
                     ReleaseFishingInput();
@@ -186,10 +182,7 @@ internal sealed partial class WorkingSession
 
                 var stage = cycle.Stage;
                 if (stage != FishingStage.Reel)
-                {
                     loggedNewCatchCue = null;
-                    staminaScanStarted = false;
-                }
                 var listen = options.Reel && stage == FishingStage.Search && now >= nextBiteScan;
                 if (listen)
                     nextBiteScan = now + TimeSpan.FromMilliseconds(150);
@@ -211,32 +204,6 @@ internal sealed partial class WorkingSession
                 {
                     loggedNewCatchCue = cue;
                     Log(LogLevel.Normal, "钓鱼", $"新收获对话首段匹配标记：{cue}，开始点击识别区域");
-                }
-                if (staminaScan is { IsCompleted: true } completedScan)
-                {
-                    staminaScan = null;
-                    if (completedScan.IsCompletedSuccessfully && completedScan.Result &&
-                        capture.Latest.Frame is { } staminaFrame &&
-                        staminaFrame.Window == frame.Window && staminaFrame.ProcessId == frame.ProcessId)
-                    {
-                        Log(LogLevel.Normal, "钓鱼", SafeMode ? "检测到体力见底" : "检测到体力见底，尝试补充");
-                        if (input.PressStamina(staminaFrame, SafeMode))
-                        {
-                            try { await Task.Delay(80, cancellationToken); }
-                            finally { input.ReleaseStamina(); }
-                        }
-                    }
-                    else if (completedScan.IsFaulted)
-                        Log(LogLevel.Error, "钓鱼", $"体力检测失败：{completedScan.Exception?.GetBaseException().Message}");
-                }
-                if (options.Stamina && stage == FishingStage.Reel && observed.Tool &&
-                    !staminaScanStarted && staminaScan is null)
-                {
-                    staminaScanStarted = true;
-                    staminaScan = Task.Run(
-                        () => ScanStaminaAfterToolAsync(frame.Window, frame.ProcessId, options.StaminaVision,
-                            staminaScanCancellation.Token),
-                        CancellationToken.None);
                 }
                 var actions = cycle.Tick(observed, now);
                 if (stage != FishingStage.Search && cycle.Stage == FishingStage.Search)
@@ -299,7 +266,8 @@ internal sealed partial class WorkingSession
                             clickFrame.ProcessId != frame.ProcessId)
                             continue;
 
-                        input.ClickRegion(frame, FishingVision.NewCatchRegion, SafeMode, BackgroundReel);
+                        input.ClickRegion(frame, FishingVision.NewCatchRegion, SafeMode,
+                            backgroundClick: action.ReelOnly && BackgroundReel);
                         nextNewCatchClick = clock.Elapsed +
                             TimeSpan.FromMilliseconds(NextNewCatchClickIntervalMilliseconds());
                     }
@@ -323,42 +291,9 @@ internal sealed partial class WorkingSession
         }
         finally
         {
-            staminaScanCancellation.Cancel();
-            if (staminaScan is not null)
-            {
-                try { await staminaScan; }
-                catch (OperationCanceledException) when (staminaScanCancellation.IsCancellationRequested) { }
-                catch (Exception error) { Log(LogLevel.Error, "钓鱼", $"体力检测失败：{error.Message}"); }
-            }
             FishingPreview = null;
             ReleaseFishingInput();
         }
-    }
-
-    private async Task<bool> ScanStaminaAfterToolAsync(nint window, uint processId,
-        StaminaVisionOptions visionOptions, CancellationToken cancellationToken)
-    {
-        var started = Stopwatch.GetTimestamp();
-        var lastSequence = -1L;
-        var hits = 0;
-        while (Stopwatch.GetElapsedTime(started) < PostToolStaminaWindow)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (capture.Latest.Frame is { } frame)
-            {
-                if (frame.Window != window || frame.ProcessId != processId)
-                    return false;
-                if (frame.Sequence != lastSequence)
-                {
-                    lastSequence = frame.Sequence;
-                    var lowStamina = FishingVision.DetectStamina(frame, visionOptions);
-                    if (lowStamina && ++hits >= StaminaDetectionHitThreshold)
-                        return true;
-                }
-            }
-            await Task.Delay(PostToolStaminaInterval, cancellationToken).ConfigureAwait(false);
-        }
-        return false;
     }
 
     private string FishingStartMessage()
@@ -443,7 +378,6 @@ internal sealed partial class WorkingSession
         else if (!FishingInput.IsForeground(frame))
         {
             ReleasePatrolMovement();
-            input.ReleaseStamina();
             if (!(isReeling && BackgroundReel))
                 input.ReleaseMouse();
         }

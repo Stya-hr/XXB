@@ -8,6 +8,7 @@ public sealed class FishingInput
 {
     private nint backgroundWindow;
     private uint backgroundProcess;
+    private nint backgroundMouseCoordinates;
     private bool mouseDown;
     private bool staminaDown;
     private MovementKeys movement;
@@ -32,11 +33,22 @@ public sealed class FishingInput
         {
             if (mouseDown)
                 ReleaseMouse();
-            if (action.Kind == ActionKind.PressLeft && backgroundWindow == 0 &&
-                PostMessage(frame.Window, 0x0201, 1, 0))
+            if (backgroundWindow != 0 &&
+                (backgroundWindow != frame.Window || backgroundProcess != frame.ProcessId))
+                ReleaseMouse();
+            if (action.Kind == ActionKind.PressLeft && backgroundWindow == 0)
             {
-                backgroundWindow = frame.Window;
-                backgroundProcess = frame.ProcessId;
+                var (x, y) = RegionCenterClientPoint(
+                    new WindowRegion(0, 0, WindowRegion.ReferenceWidth, WindowRegion.ReferenceHeight),
+                    frame.Width, frame.Height);
+                var coordinates = PackClientCoordinates(x, y);
+                if (PostMessage(frame.Window, 0x0200, 0, coordinates) &&
+                    PostMessage(frame.Window, 0x0201, 1, coordinates))
+                {
+                    backgroundWindow = frame.Window;
+                    backgroundProcess = frame.ProcessId;
+                    backgroundMouseCoordinates = coordinates;
+                }
             }
             return;
         }
@@ -143,9 +155,10 @@ public sealed class FishingInput
         if (backgroundWindow != 0)
         {
             if (IsTarget(backgroundWindow, backgroundProcess))
-                PostMessage(backgroundWindow, 0x0202, 0, 0);
+                PostMessage(backgroundWindow, 0x0202, 0, backgroundMouseCoordinates);
             backgroundWindow = 0;
             backgroundProcess = 0;
+            backgroundMouseCoordinates = 0;
         }
     }
 
@@ -183,6 +196,8 @@ public sealed class FishingInput
     });
 
     private static bool Send(NativeInput input) => SendInput(1, [input], Marshal.SizeOf<NativeInput>()) == 1;
+
+    private static nint PackClientCoordinates(int x, int y) => (nint)((y << 16) | (x & 0xFFFF));
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeInput { public uint Type; public InputUnion Payload; }

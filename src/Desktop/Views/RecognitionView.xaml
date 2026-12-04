@@ -7,7 +7,7 @@
                               AutomationProperties.AutomationId="RecognitionCounts">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Expander Style="{StaticResource Foldout}" IsExpanded="True"
+                            <Expander Style="{StaticResource Foldout}" IsExpanded="False"
                                       AutomationProperties.Name="{Binding Habitat}"
                                       AutomationProperties.AutomationId="RecognitionHabitat">
                                 <Expander.Header>

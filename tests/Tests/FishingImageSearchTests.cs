@@ -301,7 +301,7 @@ internal static partial class Program
             "encode an over-pixel-count template");
         Check(RejectsTemplate(tooManyPixelsEncoded), "template pixel count is bounded before scale generation");
 
-        using var tooManyVariants = new Mat(800, 800, MatType.CV_8UC1, Scalar.All(0));
+        using var tooManyVariants = new Mat(1500, 1500, MatType.CV_8UC1, Scalar.All(0));
         Check(Cv2.ImEncode(".png", tooManyVariants, out var tooManyVariantsEncoded),
             "encode a template with a valid source size but excessive scale variants");
         Check(RejectsTemplate(tooManyVariantsEncoded), "scale variant memory is bounded for valid source templates");

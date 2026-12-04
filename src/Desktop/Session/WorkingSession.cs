@@ -24,6 +24,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     private readonly SharedCapture capture;
     private readonly PortableStore store;
     private readonly DispatcherTimer timer;
+    private StaminaScanWorker? staminaWorker;
     private readonly object logsLock = new();
     private readonly object logWriteLock = new();
     private readonly List<LogEntry> logs = [];
@@ -80,6 +81,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         CleanupLogsIfNeeded();
         RefreshTargets();
         LoadPreviewPreferences();
+        SyncStaminaWorker();
+        UpdateCapture();
         Log(LogLevel.Normal, "运行", "工作台已就绪");
     }
 
@@ -276,6 +279,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         if (options == FishingOptions || CalibrationRunning || running.ContainsKey(ModuleId.Fishing))
             return;
         settings = settings with { Fishing = options };
+        SyncStaminaWorker();
+        UpdateCapture();
         SaveSettings();
     }
 
@@ -372,7 +377,10 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
                 phases[module] = "正在停止";
                 current.Source.Cancel();
                 if (module == ModuleId.Fishing)
+                {
+                    SyncStaminaWorker();
                     ReleaseFishingInput();
+                }
                 Notify();
             }
             return;
@@ -385,6 +393,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         running.Add(module, run);
         phases[module] = "正在初始化";
         UpdateCapture();
+        if (module == ModuleId.Fishing)
+            SyncStaminaWorker();
         Log(LogLevel.Normal, ModuleName(module), fishingLog is null ? "已启动" : FishingStartMessage());
         Notify();
         _ = RunModuleAsync(module, run, fishingLog);
@@ -416,6 +426,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         {
             running.Remove(module);
             source.Dispose();
+            if (module == ModuleId.Fishing)
+                SyncStaminaWorker();
             run.Completion.SetResult();
             UpdateCapture();
             Notify();
@@ -516,7 +528,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
 
     private void UpdateCapture()
     {
-        if (!disposed && (PreviewVisible || running.Count > 0 || CalibrationRunning))
+        if (!disposed && ShouldCapture(PreviewVisible, running.Count, CalibrationRunning))
         {
             capture.Start(TargetIdentity);
             timer.Start();
@@ -527,6 +539,33 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             capture.Stop();
             captureIssue = null;
         }
+    }
+
+    internal static bool ShouldCapture(bool previewVisible, int runningModules, bool calibrationRunning) =>
+        previewVisible || runningModules > 0 || calibrationRunning;
+
+    internal static bool ShouldRunStaminaWorker(bool fishingModuleRunning, bool staminaEnabled) =>
+        fishingModuleRunning && staminaEnabled;
+
+    private void SyncStaminaWorker()
+    {
+        var fishingRunActive = running.TryGetValue(ModuleId.Fishing, out var fishingRun) &&
+            !fishingRun.Source.IsCancellationRequested;
+        if (disposed || !ShouldRunStaminaWorker(fishingRunActive, FishingOptions.Stamina))
+        {
+            staminaWorker?.Dispose();
+            staminaWorker = null;
+            return;
+        }
+
+        staminaWorker ??= new StaminaScanWorker(
+            () => capture.Latest.Frame,
+            () => FishingOptions.StaminaVision,
+            () => SafeMode || CalibrationRunning,
+            onDetected: inputSent => Log(LogLevel.Normal, "体力", inputSent
+                ? "检测到体力不足，已发送补充按键"
+                : "检测到体力不足，当前安全条件下未发送补充按键"),
+            onError: error => Log(LogLevel.Error, "体力", $"独立检测失败：{error.Message}"));
     }
 
     private void MonitorCapture()
@@ -679,6 +718,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             return;
 
         disposed = true;
+        staminaWorker?.Dispose();
+        staminaWorker = null;
         StopAll();
         timer.Stop();
         capture.Dispose();

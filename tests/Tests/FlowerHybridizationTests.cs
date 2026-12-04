@@ -35,6 +35,20 @@ public sealed class FlowerHybridizationCalculatorTests
             Assert.That(File.Exists(Path.Combine(assetDirectory, fileName!)), Is.True, fileName);
         }
 
+        foreach (var item in FlowerHybridizationRules.Recipes
+            .SelectMany(recipe => new[]
+            {
+                (recipe.Family, recipe.ParentA),
+                (recipe.Family, recipe.ParentB),
+                (recipe.Family, recipe.Result)
+            })
+            .Distinct())
+        {
+            var fileName = FlowerIconCatalog.GetFileName(item.Family, item.Item2);
+            Assert.That(fileName, Is.Not.Null);
+            Assert.That(File.Exists(Path.Combine(assetDirectory, fileName!)), Is.True, fileName);
+        }
+
         var resolvedPath = FlowerIconCatalog.Resolve(
             FlowerFamilyId.Daisy,
             FlowerColorId.White).ImagePath;
@@ -115,11 +129,44 @@ public sealed class FlowerHybridizationCalculatorTests
             new(FlowerFamilyId.Sunflower, FlowerColorId.Tangerine, FlowerColorId.Cream, FlowerColorId.PastelPink),
             new(FlowerFamilyId.KingProtea, FlowerColorId.Purple, FlowerColorId.White, FlowerColorId.Blush),
             new(FlowerFamilyId.KingProtea, FlowerColorId.Red, FlowerColorId.Red, FlowerColorId.Russet),
-            new(FlowerFamilyId.KingProtea, FlowerColorId.Russet, FlowerColorId.Russet, FlowerColorId.Sunset)
+            new(FlowerFamilyId.KingProtea, FlowerColorId.Russet, FlowerColorId.Russet, FlowerColorId.Sunset),
+            new(FlowerFamilyId.Amaryllis, FlowerColorId.Red, FlowerColorId.White, FlowerColorId.Blush),
+            new(FlowerFamilyId.Amaryllis, FlowerColorId.Orange, FlowerColorId.Orange, FlowerColorId.Canary),
+            new(FlowerFamilyId.Amaryllis, FlowerColorId.Canary, FlowerColorId.Canary, FlowerColorId.Lime),
+            new(FlowerFamilyId.Dahlia, FlowerColorId.Yellow, FlowerColorId.Teal, FlowerColorId.Cream),
+            new(FlowerFamilyId.Dahlia, FlowerColorId.Yellow, FlowerColorId.Orange, FlowerColorId.PastelPink),
+            new(FlowerFamilyId.Dahlia, FlowerColorId.Cream, FlowerColorId.PastelPink, FlowerColorId.Blush),
+            new(FlowerFamilyId.Dahlia, FlowerColorId.PastelPink, FlowerColorId.PastelPink, FlowerColorId.Amethyst),
+            new(FlowerFamilyId.Bellflower, FlowerColorId.White, FlowerColorId.White, FlowerColorId.Coral),
+            new(FlowerFamilyId.Bellflower, FlowerColorId.Yellow, FlowerColorId.Teal, FlowerColorId.SkyBlue),
+            new(FlowerFamilyId.Bellflower, FlowerColorId.Yellow, FlowerColorId.Coral, FlowerColorId.RosePink),
+            new(FlowerFamilyId.Bellflower, FlowerColorId.RosePink, FlowerColorId.SkyBlue, FlowerColorId.Starlace),
+            new(FlowerFamilyId.Violet, FlowerColorId.Purple, FlowerColorId.Pink, FlowerColorId.Fuchsia),
+            new(FlowerFamilyId.Violet, FlowerColorId.Pink, FlowerColorId.Teal, FlowerColorId.Primrose),
+            new(FlowerFamilyId.Violet, FlowerColorId.Purple, FlowerColorId.Fuchsia, FlowerColorId.Twilight),
+            new(FlowerFamilyId.Violet, FlowerColorId.Twilight, FlowerColorId.Twilight, FlowerColorId.BlackVelvet),
+            new(FlowerFamilyId.Violet, FlowerColorId.Primrose, FlowerColorId.Twilight, FlowerColorId.NightStar),
+            new(FlowerFamilyId.Canna, FlowerColorId.Red, FlowerColorId.Orange, FlowerColorId.Blush),
+            new(FlowerFamilyId.Canna, FlowerColorId.Yellow, FlowerColorId.Yellow, FlowerColorId.Saffron),
+            new(FlowerFamilyId.Canna, FlowerColorId.Saffron, FlowerColorId.Saffron, FlowerColorId.JadeGold),
+            new(FlowerFamilyId.Canna, FlowerColorId.Blush, FlowerColorId.JadeGold, FlowerColorId.Champagne),
+            new(FlowerFamilyId.Portulaca, FlowerColorId.Purple, FlowerColorId.White, FlowerColorId.Fuchsia),
+            new(FlowerFamilyId.Portulaca, FlowerColorId.Purple, FlowerColorId.Yellow, FlowerColorId.Tangerine),
+            new(FlowerFamilyId.Portulaca, FlowerColorId.White, FlowerColorId.Fuchsia, FlowerColorId.Blush),
+            new(FlowerFamilyId.Portulaca, FlowerColorId.Yellow, FlowerColorId.Blush, FlowerColorId.Sunset),
+            new(FlowerFamilyId.Portulaca, FlowerColorId.Blush, FlowerColorId.Blush, FlowerColorId.PinkSunset),
+            new(FlowerFamilyId.Agapanthus, FlowerColorId.Blue, FlowerColorId.White, FlowerColorId.BlueAndWhite),
+            new(FlowerFamilyId.Agapanthus, FlowerColorId.Purple, FlowerColorId.White, FlowerColorId.Blush),
+            new(FlowerFamilyId.Agapanthus, FlowerColorId.White, FlowerColorId.BlueAndWhite, FlowerColorId.BabyBlue),
+            new(FlowerFamilyId.Agapanthus, FlowerColorId.Purple, FlowerColorId.Blush, FlowerColorId.BlackVelvet),
+            new(FlowerFamilyId.WinterAdonis, FlowerColorId.Orange, FlowerColorId.White, FlowerColorId.Cream),
+            new(FlowerFamilyId.WinterAdonis, FlowerColorId.Red, FlowerColorId.White, FlowerColorId.Blush),
+            new(FlowerFamilyId.WinterAdonis, FlowerColorId.White, FlowerColorId.Cream, FlowerColorId.SkyBlue),
+            new(FlowerFamilyId.WinterAdonis, FlowerColorId.White, FlowerColorId.SkyBlue, FlowerColorId.Frostwhite)
         ];
 
-        Assert.That(FlowerHybridizationRules.Recipes, Has.Count.EqualTo(41));
-        Assert.That(FlowerHybridizationRules.Recipes, Is.SupersetOf(expected));
+        Assert.That(FlowerHybridizationRules.Recipes, Has.Count.EqualTo(48));
+        Assert.That(FlowerHybridizationRules.Recipes, Is.EquivalentTo(expected));
     }
 }
 
@@ -162,6 +209,18 @@ public sealed class FlowerHybridizationBoardViewModelTests
             Is.EqualTo("青夏"));
         Assert.That(FlowerCatalog.GetColorName(FlowerFamilyId.Bellflower, FlowerColorId.Coral),
             Is.EqualTo("浅粉"));
+        Assert.That(FlowerCatalog.GetColorName(FlowerFamilyId.Dahlia, FlowerColorId.Amethyst),
+            Is.EqualTo("嫣紫"));
+        Assert.That(FlowerCatalog.GetColorName(FlowerFamilyId.Canna, FlowerColorId.Saffron),
+            Is.EqualTo("炽金"));
+        Assert.That(FlowerCatalog.GetColorName(FlowerFamilyId.Violet, FlowerColorId.NightStar),
+            Is.EqualTo("星什"));
+        Assert.That(FlowerCatalog.GetColorName(FlowerFamilyId.WinterAdonis, FlowerColorId.Frostwhite),
+            Is.EqualTo("寒霜"));
+        Assert.That(FlowerCatalog.GetColorName(FlowerFamilyId.Canna, FlowerColorId.JadeGold),
+            Is.EqualTo("玉金"));
+        Assert.That(FlowerCatalog.GetColorName(FlowerFamilyId.Portulaca, FlowerColorId.PinkSunset),
+            Is.EqualTo("霞粉"));
     }
 
     [Test]
@@ -401,7 +460,7 @@ public sealed class FlowerHybridizationBoardViewModelTests
     [TestCase("百合", "紫霞", "黑绒")]
     [TestCase("帝王花", "瑰茶", "炽霞")]
     [TestCase("朱顶红", "雀黄", "青夏")]
-    [TestCase("小丽花", "淡粉", "紫水晶")]
+    [TestCase("小丽花", "淡粉", "嫣紫")]
     [Apartment(ApartmentState.STA)]
     [Category("Unit")]
     public void HybridSelfCrossRendersTwoDistinctAdjacentParents(

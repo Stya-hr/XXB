@@ -44,7 +44,7 @@ public sealed record FindFishOptions(int WaitSeconds = 0, int OverlapThreshold =
 
 public sealed record StaminaVisionOptions
 {
-    public WindowRegion Region { get; init; } = new(1561, 886, 41, 31);
+    public WindowRegion Region { get; init; } = new(1528, 833, 27, 46);
 }
 
 public sealed record ReelVisionOptions(int BiteThreshold = 80, int LineSegments = 9, int LooseSegments = 3, int SegmentPixels = 10)

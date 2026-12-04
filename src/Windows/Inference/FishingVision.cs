@@ -108,8 +108,14 @@ public sealed class FishingVision : IDisposable
     public static bool DetectStamina(CapturedFrame frame, StaminaVisionOptions settings)
     {
         using var native = NativeImage(frame);
-        using var reference = ReferenceImage(native);
-        return HasStaminaWarning(reference, settings);
+        var region = settings.Region.Normalize();
+        var bounds = FishingImageSearch.SearchBounds(region, native.Width, native.Height);
+        using var source = new Mat(native, bounds);
+        using var scaled = new Mat();
+        using var stamina = new Mat();
+        Cv2.Resize(source, scaled, new Size(region.Width, region.Height));
+        Cv2.CvtColor(scaled, stamina, ColorConversionCodes.BGRA2BGR);
+        return HasStaminaWarning(stamina);
     }
 
     private static Rect Crop(WindowRegion region)
@@ -131,12 +137,11 @@ public sealed class FishingVision : IDisposable
         textRecognizer = null;
     }
 
-    private static bool HasStaminaWarning(Mat image, StaminaVisionOptions options)
+    private static bool HasStaminaWarning(Mat stamina)
     {
         const int hueMin = 8, hueMax = 28, saturationMin = 110, valueMin = 130;
         const int holeMin = 15, holeMax = 60;
 
-        using var stamina = new Mat(image, Crop(options.Region));
         using var hsv = new Mat();
         using var mask = new Mat();
         Cv2.CvtColor(stamina, hsv, ColorConversionCodes.BGR2HSV);

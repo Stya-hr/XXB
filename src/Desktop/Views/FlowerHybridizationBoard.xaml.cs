@@ -105,7 +105,10 @@ internal sealed class FlowerHybridizationBoardViewModel : INotifyPropertyChanged
         [FlowerColorId.NightStar] = "#3F4863",
         [FlowerColorId.Saffron] = "#D49A24",
         [FlowerColorId.BlueAndWhite] = "#B3CEE0",
-        [FlowerColorId.BabyBlue] = "#3157B6"
+        [FlowerColorId.BabyBlue] = "#3157B6",
+        [FlowerColorId.Frostwhite] = "#DCEBF4",
+        [FlowerColorId.JadeGold] = "#CDB34F",
+        [FlowerColorId.PinkSunset] = "#D991A5"
     };
 
     private readonly IReadOnlyDictionary<FlowerFamilyId, IReadOnlyList<FlowerColorOption>> colorsByFamily;
@@ -340,13 +343,17 @@ internal sealed class FlowerHybridizationBoardViewModel : INotifyPropertyChanged
         double FindAdjacentCenter(
             FlowerRecipeNode anchor,
             int depth,
-            FlowerRecipeNode? ignoredNode = null)
+            FlowerRecipeNode? ignoredNode = null,
+            FlowerRecipeNode? resultPartner = null)
         {
             var occupiedNodes = nodes
                 .Where(node => node.Depth == depth
                     && !ReferenceEquals(node, anchor)
                     && !ReferenceEquals(node, ignoredNode))
                 .ToArray();
+            var occupiedResults = resultPartner is null
+                ? Array.Empty<FlowerRecipeNode>()
+                : nodes.Where(node => node.Depth == depth + 1).ToArray();
             var currentLeft = nodes.Min(node => node.Left);
             var currentRight = nodes.Max(node => node.Left + FlowerRecipeDiagramLayout.NodeWidth);
 
@@ -358,6 +365,9 @@ internal sealed class FlowerHybridizationBoardViewModel : INotifyPropertyChanged
                 })
                 .Where(centerX => occupiedNodes.All(node =>
                     Math.Abs(node.CenterX - centerX) >= FlowerRecipeDiagramLayout.NodeWidth))
+                .Where(centerX => resultPartner is null || occupiedResults.All(node =>
+                    Math.Abs((resultPartner.CenterX + centerX) / 2 - node.CenterX)
+                        >= FlowerRecipeDiagramLayout.NodeWidth))
                 .OrderBy(centerX => Math.Abs(centerX - anchor.CenterX))
                 .ThenBy(centerX =>
                     Math.Max(0, currentLeft - (centerX - FlowerRecipeDiagramLayout.NodeWidth / 2))
@@ -391,7 +401,11 @@ internal sealed class FlowerHybridizationBoardViewModel : INotifyPropertyChanged
                 var baseParent = parentAIsHybrid ? parentB : parentA;
                 baseParent.SetPosition(
                     hybridParent.Depth,
-                    FindAdjacentCenter(hybridParent, hybridParent.Depth, baseParent));
+                    FindAdjacentCenter(
+                        hybridParent,
+                        hybridParent.Depth,
+                        baseParent,
+                        hybridParent));
             }
 
             if (parentAIsHybrid && parentBIsHybrid && recipe.ParentA == recipe.ParentB)
@@ -399,7 +413,7 @@ internal sealed class FlowerHybridizationBoardViewModel : INotifyPropertyChanged
                 parentB = new FlowerRecipeNode(
                     parentA.Color,
                     parentA.Depth,
-                    FindAdjacentCenter(parentA, parentA.Depth),
+                    FindAdjacentCenter(parentA, parentA.Depth, resultPartner: parentA),
                     isDisplayCopy: true);
                 nodes.Add(parentB);
             }
@@ -709,7 +723,10 @@ internal static class FlowerIconCatalog
             [FlowerColorId.NightStar] = "nightstar",
             [FlowerColorId.Saffron] = "saffron",
             [FlowerColorId.BlueAndWhite] = "blue-and-white",
-            [FlowerColorId.BabyBlue] = "baby-blue"
+            [FlowerColorId.BabyBlue] = "baby-blue",
+            [FlowerColorId.Frostwhite] = "frostwhite",
+            [FlowerColorId.JadeGold] = "jade-gold",
+            [FlowerColorId.PinkSunset] = "pink-sunset"
         };
 
     private static readonly string AssetDirectory =

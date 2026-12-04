@@ -15,6 +15,7 @@ namespace XXB.Desktop.ViewModels;
 
 internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
 {
+    private const string GitHubRepositoryUrl = "https://github.com/mywen35-beep/XXB";
     private readonly IWorkbenchSession session;
     private readonly UiCommand stopAll;
     private string page = "Run";
@@ -65,6 +66,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             () => CanBenchmark(PatrolModelKind));
         TogglePreview = new UiCommand(_ => session.SetPreview(!session.PreviewVisible));
         OpenFishingTutorial = new UiCommand(_ => ShowFishingTutorial());
+        OpenGitHubRepository = new UiCommand(_ => OpenGitHubRepositoryPage());
         CheckRuntimeEnvironment = new UiCommand(owner =>
         {
             var dialog = new RuntimeEnvironmentDialog { Owner = owner as Window ?? Application.Current?.MainWindow };
@@ -185,6 +187,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public ICommand Navigate { get; }
     public UiCommand OpenLogDirectory { get; }
     public UiCommand OpenFishingTutorial { get; }
+    public UiCommand OpenGitHubRepository { get; }
     public UiCommand CheckRuntimeEnvironment { get; }
     public ICommand StopAll => stopAll;
     public ICommand TogglePreview { get; }
@@ -377,6 +380,19 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             Owner = Application.Current?.MainWindow
         };
         dialog.ShowDialog();
+    }
+
+    private static void OpenGitHubRepositoryPage()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(GitHubRepositoryUrl) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Win32Exception error)
+        {
+            MessageBox.Show($"无法打开 GitHub 仓库：{error.Message}", "无法打开链接",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     private void FlushPendingLogs()

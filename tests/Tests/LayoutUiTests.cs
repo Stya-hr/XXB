@@ -155,8 +155,9 @@ internal static partial class Program
             var aboutContent = FindVisual<StackPanel>(aboutRow, panel => Grid.GetColumn(panel) == 1);
             var githubRepository = FindVisual<Button>(aboutRow,
                 button => AutomationProperties.GetAutomationId(button) == "GitHubRepositoryButton");
-            Check(githubRepository is { IsVisible: true, IsEnabled: false, ToolTip: "GitHub 仓库地址待设置" },
-                "the unconfigured GitHub repository button is visible in Settings About");
+            Check(githubRepository is { IsVisible: true, IsEnabled: true, ToolTip: "打开 GitHub 仓库" } &&
+                ReferenceEquals(githubRepository.Command, viewModel.OpenGitHubRepository),
+                "the configured GitHub repository button is enabled and bound in Settings About");
             Check(aboutRow is { ColumnDefinitions.Count: 2 } &&
                 aboutRow.ColumnDefinitions[0].Width.Value == 100 &&
                 aboutTitle is not null && Grid.GetColumn(aboutTitle) == 0 &&
@@ -456,10 +457,6 @@ internal static partial class Program
             var coastTotal = FindVisual<TextBlock>(coast, text =>
                 AutomationProperties.GetAutomationId(text) == "RecognitionHabitatTotal")
                 ?? throw new InvalidOperationException("The coast total was not rendered.");
-            var riverFish = FindVisual<TextBlock>(river, text => text.Text == "溪鱼")
-                ?? throw new InvalidOperationException("The river creature row was not rendered.");
-            var coastFish = FindVisual<TextBlock>(coast, text => text.Text == "银鳍鱼")
-                ?? throw new InvalidOperationException("The coast creature row was not rendered.");
             var runtimeValue = FindVisual<TextBlock>(page, text =>
                 AutomationProperties.GetAutomationId(text) == "RecognitionRuntimeValue")
                 ?? throw new InvalidOperationException("The recognition runtime was not rendered.");
@@ -467,9 +464,9 @@ internal static partial class Program
                 AutomationProperties.GetAutomationId(text) == "RecognitionTotalCountValue")
                 ?? throw new InvalidOperationException("The recognition total was not rendered.");
 
-            Check(details.IsExpanded && river.IsExpanded && coast.IsExpanded &&
+            Check(details.IsExpanded && habitats.All(expander => !expander.IsExpanded) &&
                 riverTotal.Text == "8" && coastTotal.Text == "4" && viewModel.RecognitionTotalCount == 12,
-                "recognition details and habitat groups start expanded and show summed habitat counts");
+                "recognition details stay open while habitat groups start collapsed and show summed counts");
             window.Width = window.MinWidth;
             window.Height = window.MinHeight;
             window.UpdateLayout();
@@ -484,6 +481,15 @@ internal static partial class Program
                 .ToArray();
             Check(overflow.Length == 0, "habitat labels and totals fit the minimum-width statistics page");
 
+            river.IsExpanded = true;
+            coast.IsExpanded = true;
+            window.UpdateLayout();
+            var riverFish = FindVisual<TextBlock>(river, text => text.Text == "溪鱼")
+                ?? throw new InvalidOperationException("The river creature row was not rendered.");
+            var coastFish = FindVisual<TextBlock>(coast, text => text.Text == "银鳍鱼")
+                ?? throw new InvalidOperationException("The coast creature row was not rendered.");
+            Check(riverFish.IsVisible && coastFish.IsVisible,
+                "habitat creature rows render when their groups are expanded");
             river.IsExpanded = false;
             window.UpdateLayout();
             Check(details.IsExpanded && !riverFish.IsVisible && coast.IsExpanded && coastFish.IsVisible,

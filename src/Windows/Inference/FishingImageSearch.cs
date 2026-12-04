@@ -9,8 +9,8 @@ internal readonly record struct ImageSearchHit(int X, int Y, int Width, int Heig
 
 internal sealed class FishingImageSearch : IDisposable
 {
-    private const int MinimumScalePercent = 50;
-    private const int MaximumScalePercent = 200;
+    private const int MinimumScalePercent = 70;
+    private const int MaximumScalePercent = 150;
     private const int ScaleStepPercent = 5;
     private const int CoarseStepPercent = 25;
     private const double CoarseScale = .25;
@@ -24,6 +24,7 @@ internal sealed class FishingImageSearch : IDisposable
     private readonly record struct Candidate(int X, int Y, double Score, double Scale);
 
     private readonly TemplateVariant[] variants;
+    private readonly TemplateVariant[] boundaryVariants;
     private readonly TemplateVariant[] coarseVariants;
     private readonly int similarity;
 
@@ -38,10 +39,12 @@ internal sealed class FishingImageSearch : IDisposable
 
         var matchAlpha = useAlpha && decoded.Channels() == 4;
         var created = new List<TemplateVariant>();
+        var createdBoundary = new List<TemplateVariant>();
         var coarse = new List<TemplateVariant>();
         try
         {
-            var scales = Enumerable.Range(MinimumScalePercent, MaximumScalePercent - MinimumScalePercent + 1)
+            var scales = Enumerable.Range(MinimumScalePercent - ScaleStepPercent,
+                    MaximumScalePercent - MinimumScalePercent + ScaleStepPercent * 2 + 1)
                 .Where(percent => percent % ScaleStepPercent == 0)
                 .OrderBy(percent => Math.Abs(percent - 100))
                 .ThenBy(percent => percent)
@@ -103,7 +106,10 @@ internal sealed class FishingImageSearch : IDisposable
                 Cv2.MeanStdDev(bgr, out _, out var deviation);
                 var usesSquaredDifference = mask is not null ||
                     deviation.Val0 + deviation.Val1 + deviation.Val2 < 1e-6;
-                created.Add(new(bgr.Clone(), mask, opaquePixels, usesSquaredDifference, scale));
+                var target = scale * 100 < MinimumScalePercent || scale * 100 > MaximumScalePercent
+                    ? createdBoundary
+                    : created;
+                target.Add(new(bgr.Clone(), mask, opaquePixels, usesSquaredDifference, scale));
             }
 
             if (created.Count == 0)
@@ -115,11 +121,13 @@ internal sealed class FishingImageSearch : IDisposable
                     coarse.Add(coarseVariant);
 
             variants = [.. created];
+            boundaryVariants = [.. createdBoundary];
             coarseVariants = [.. coarse];
         }
         catch
         {
             DisposeVariants(created);
+            DisposeVariants(createdBoundary);
             DisposeVariants(coarse);
             throw;
         }
@@ -194,8 +202,25 @@ internal sealed class FishingImageSearch : IDisposable
         Cv2.Resize(image, coarseImage, new Size(coarseWidth, coarseHeight), 0, 0, InterpolationFlags.Area);
 
         var candidates = new List<Candidate>(coarseVariants.Length);
+        var coarseScaleX = coarseWidth / (double)image.Width;
+        var coarseScaleY = coarseHeight / (double)image.Height;
+        var exactScaleVariant = coarseVariants.FirstOrDefault(item => Math.Abs(item.Scale - 1) < 1e-7);
+        Candidate? exactScaleCandidate = null;
+        ImageSearchHit? best = null;
+        if (exactScaleVariant is not null && Match(coarseImage, exactScaleVariant) is { } exactMatch)
+        {
+            exactScaleCandidate = new(exactMatch.X, exactMatch.Y, exactMatch.Score, exactScaleVariant.Scale);
+            var exactVariant = variants.First(item => Math.Abs(item.Scale - 1) < 1e-7);
+            best = Refine(image, bounds, coarseScaleX, coarseScaleY, exactScaleCandidate.Value, [exactVariant]);
+            if (best is { } exactHit && exactHit.Score >= 1 - 1e-7)
+                return exactHit;
+            candidates.Add(exactScaleCandidate.Value);
+        }
+
         foreach (var variant in coarseVariants)
         {
+            if (Math.Abs(variant.Scale - 1) < 1e-7)
+                continue;
             var match = Match(coarseImage, variant);
             if (match is { } hit)
                 candidates.Add(new(hit.X, hit.Y, hit.Score, variant.Scale));
@@ -203,42 +228,73 @@ internal sealed class FishingImageSearch : IDisposable
         if (candidates.Count == 0)
             return null;
 
-        var coarseScaleX = coarseWidth / (double)image.Width;
-        var coarseScaleY = coarseHeight / (double)image.Height;
-        ImageSearchHit? best = null;
         foreach (var candidate in candidates.OrderByDescending(item => item.Score).Take(RefinementCandidateLimit))
         {
-            var centerX = (int)Math.Round(candidate.X / coarseScaleX);
-            var centerY = (int)Math.Round(candidate.Y / coarseScaleY);
-            var expectedWidth = (int)Math.Round(variants[0].Image.Width * candidate.Scale);
-            var expectedHeight = (int)Math.Round(variants[0].Image.Height * candidate.Scale);
-            var margin = Math.Max(12, (int)Math.Ceiling(Math.Max(expectedWidth, expectedHeight) * .15));
-            var left = Math.Max(0, centerX - margin);
-            var top = Math.Max(0, centerY - margin);
-            var right = Math.Min(image.Width, centerX + expectedWidth + margin + 1);
-            var bottom = Math.Min(image.Height, centerY + expectedHeight + margin + 1);
-            if (right <= left || bottom <= top)
-                continue;
-
-            using var local = new Mat(image, new Rect(left, top, right - left, bottom - top));
-            foreach (var variant in variants.Where(item => Math.Abs(item.Scale - candidate.Scale) <= .12501))
-            {
-                var match = Match(local, variant);
-                if (match is not { } hit)
-                    continue;
-
-                if (best is null || hit.Score > best.Value.Score)
-                    best = new(bounds.X + left + hit.X, bounds.Y + top + hit.Y,
-                        variant.Image.Width, variant.Image.Height, hit.Score, variant.Scale);
-                if (hit.Score >= 1 - 1e-7)
-                    break;
-            }
+            var candidateVariants = variants.Where(item => Math.Abs(item.Scale - candidate.Scale) <= .12501);
+            if (exactScaleCandidate == candidate)
+                candidateVariants = candidateVariants.Where(item => Math.Abs(item.Scale - 1) >= 1e-7);
+            var refined = Refine(image, bounds, coarseScaleX, coarseScaleY, candidate, candidateVariants);
+            if (refined is { } hit && (best is null || hit.Score > best.Value.Score))
+                best = hit;
 
             if (best is { Score: >= 0.9999999 })
                 break;
         }
 
-        return best is { } result && result.Score >= similarity / 100d ? result : null;
+        if (best is not { } result || result.Score < similarity / 100d)
+            return null;
+
+        var boundaryScale = Math.Abs(result.Scale - MinimumScalePercent / 100d) < 1e-7
+            ? (MinimumScalePercent - ScaleStepPercent) / 100d
+            : Math.Abs(result.Scale - MaximumScalePercent / 100d) < 1e-7
+                ? (MaximumScalePercent + ScaleStepPercent) / 100d
+                : 0;
+        if (boundaryScale == 0)
+            return result;
+
+        var boundaryVariant = boundaryVariants.FirstOrDefault(item => Math.Abs(item.Scale - boundaryScale) < 1e-7);
+        if (boundaryVariant is null)
+            return result;
+
+        var boundaryCandidate = new Candidate(
+            (int)Math.Round((result.X - bounds.X) * coarseScaleX),
+            (int)Math.Round((result.Y - bounds.Y) * coarseScaleY),
+            result.Score, result.Scale);
+        var outsideHit = Refine(image, bounds, coarseScaleX, coarseScaleY, boundaryCandidate, [boundaryVariant]);
+        return outsideHit is { } outside && outside.Score > result.Score + 1e-5 ? null : result;
+    }
+
+    private ImageSearchHit? Refine(Mat image, Rect bounds, double coarseScaleX, double coarseScaleY,
+        Candidate candidate, IEnumerable<TemplateVariant> candidateVariants)
+    {
+        var nativeVariant = variants.First(item => Math.Abs(item.Scale - 1) < 1e-7);
+        var centerX = (int)Math.Round(candidate.X / coarseScaleX);
+        var centerY = (int)Math.Round(candidate.Y / coarseScaleY);
+        var expectedWidth = (int)Math.Round(nativeVariant.Image.Width * candidate.Scale);
+        var expectedHeight = (int)Math.Round(nativeVariant.Image.Height * candidate.Scale);
+        var margin = Math.Max(12, (int)Math.Ceiling(Math.Max(expectedWidth, expectedHeight) * .15));
+        var left = Math.Max(0, centerX - margin);
+        var top = Math.Max(0, centerY - margin);
+        var right = Math.Min(image.Width, centerX + expectedWidth + margin + 1);
+        var bottom = Math.Min(image.Height, centerY + expectedHeight + margin + 1);
+        if (right <= left || bottom <= top)
+            return null;
+
+        using var local = new Mat(image, new Rect(left, top, right - left, bottom - top));
+        ImageSearchHit? best = null;
+        foreach (var variant in candidateVariants)
+        {
+            var match = Match(local, variant);
+            if (match is not { } hit)
+                continue;
+
+            if (best is null || hit.Score > best.Value.Score)
+                best = new(bounds.X + left + hit.X, bounds.Y + top + hit.Y,
+                    variant.Image.Width, variant.Image.Height, hit.Score, variant.Scale);
+            if (hit.Score >= 1 - 1e-7)
+                break;
+        }
+        return best;
     }
 
     private static MatchResult? Match(Mat image, TemplateVariant variant)
@@ -276,6 +332,7 @@ internal sealed class FishingImageSearch : IDisposable
     public void Dispose()
     {
         DisposeVariants(variants);
+        DisposeVariants(boundaryVariants);
         DisposeVariants(coarseVariants);
     }
 }
