@@ -607,6 +607,36 @@ internal static partial class Program
         var sample = CoastlineObservation.FromMasks(mask, width, height, 240, 170);
         Check(sample is { Heading: .5, Gap: > 115 and < 125, Footing: true, RightClear: true, DockInLane: false },
             "coastline geometry and walkable beach");
+        var seaOnlyMask = new byte[width * height];
+        for (var y = 0; y < 140; y++)
+            Array.Fill(seaOnlyMask, (byte)1, y * width, width);
+        var seaOnlyDisabled = CoastlineObservation.FromMasks(seaOnlyMask, width, height, 240, 170);
+        Check(seaOnlyDisabled is { Heading: > .49 and < .51, Gap: null, Footing: false, RightClear: false },
+            "sea-only navigation stays disabled by default");
+        var seaOnly = CoastlineObservation.FromMasks(seaOnlyMask, width, height, 240, 170, allowSeaOnlyNavigation: true);
+        Check(seaOnly is { SeaOnlyFallback: true, Heading: .5, Gap: > 115 and < 125, Footing: true, RightClear: true },
+            "fit shoreline and land-side path from sea-only mask");
+        var seaBlocksFeet = new byte[width * height];
+        for (var y = 0; y < 180; y++)
+            Array.Fill(seaBlocksFeet, (byte)1, y * width, width);
+        var unsafeSeaOnly = CoastlineObservation.FromMasks(seaBlocksFeet, width, height, 240, 170,
+            allowSeaOnlyNavigation: true);
+        Check(unsafeSeaOnly.SeaOnlyFallback && !unsafeSeaOnly.Footing && !unsafeSeaOnly.RightClear,
+            "sea-only mode rejects water covering the feet and patrol path");
+        var noSeaEdgeMask = Enumerable.Repeat((byte)1, width * height).ToArray();
+        var noSeaEdge = CoastlineObservation.FromMasks(noSeaEdgeMask, width, height, 240, 170,
+            allowSeaOnlyNavigation: true);
+        Check(noSeaEdge.Heading is null && !noSeaEdge.SeaOnlyFallback && !noSeaEdge.Footing,
+            "reject sea-only masks without a supported landward edge");
+        var oldCoastlineOptions = System.Text.Json.JsonSerializer.Deserialize<CoastlineOptions>("{}");
+        Check(!new CoastlineOptions().AllowSeaOnlyNavigation &&
+            oldCoastlineOptions is { AllowSeaOnlyNavigation: false },
+            "default and older coastline settings keep sea-only navigation disabled");
+        Check(System.Text.Json.JsonSerializer.Deserialize<CoastlineOptions>(
+                System.Text.Json.JsonSerializer.Serialize(new CoastlineOptions(AllowSeaOnlyNavigation: true)))
+                ?.AllowSeaOnlyNavigation == true,
+            "persist sea-only navigation option");
+
         var patrol = new CoastlinePatrol(options);
         Check(patrol.Update(sample, TimeSpan.Zero, false).Keys == MovementKeys.None, "confirm shore before moving");
         patrol.Update(sample, TimeSpan.FromSeconds(.1), false);
@@ -634,6 +664,16 @@ internal static partial class Program
         var lost = sample with { Heading = null };
         Check(search.Update(lost, TimeSpan.Zero, false).Turn == -20 &&
             search.Update(lost, TimeSpan.FromSeconds(4), false).Stop, "use configured turn floor and stop a lost-coast search");
+        var seaPatrol = new CoastlinePatrol(options with { AllowSeaOnlyNavigation = true });
+        seaPatrol.Update(seaOnly, TimeSpan.Zero, false);
+        seaPatrol.Update(seaOnly, TimeSpan.FromSeconds(.1), false);
+        Check(seaPatrol.Update(seaOnly, TimeSpan.FromSeconds(.2), false).Keys == MovementKeys.Right,
+            "navigate along a confirmed sea-only coastline");
+        seaPatrol = new CoastlinePatrol(options with { AllowSeaOnlyNavigation = true });
+        seaPatrol.Update(unsafeSeaOnly, TimeSpan.Zero, false);
+        seaPatrol.Update(unsafeSeaOnly, TimeSpan.FromSeconds(.1), false);
+        Check(seaPatrol.Update(unsafeSeaOnly, TimeSpan.FromSeconds(.2), false).Keys == MovementKeys.None,
+            "do not move when the sea-only path is unsafe");
         Console.WriteLine("PASS coastline geometry, directional movement, dock bypass and recovery replay");
     }
 
@@ -662,6 +702,20 @@ internal static partial class Program
             Check(At(frame, index * .25) == CoastlineMotionState.Unknown, "wait for sustained lack of motion");
         Check(At(frame, 2.5) == CoastlineMotionState.Stuck, "detect a stationary ground image while moving");
         Check(At(Pattern(5), 2.75) == CoastlineMotionState.Moving, "detect ground movement");
+        using var seaOnlyTracker = new CoastlineMotion();
+        var noBeach = new byte[width * height];
+        var landEdge = new CoastlineObservation(null, null, false, false, false, false, false)
+        {
+            SeaOnlyFallback = true,
+            SeaEdge = (0, width / 2d, height * .2)
+        };
+        CoastlineMotionState SeaOnlyAt(CapturedFrame image, double time) =>
+            seaOnlyTracker.Observe(image, noBeach, width, height, 80, 60, TimeSpan.FromSeconds(time), movement, landEdge);
+        for (var index = 0; index < 10; index++)
+            Check(SeaOnlyAt(frame, index * .25) == CoastlineMotionState.Unknown,
+                "collect land-side motion features without beach labels");
+        Check(SeaOnlyAt(frame, 2.5) == CoastlineMotionState.Stuck,
+            "detect a sea-only character stall from the landward area");
         Console.WriteLine("PASS native coastline motion tracking");
     }
 

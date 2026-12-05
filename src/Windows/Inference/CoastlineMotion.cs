@@ -14,7 +14,7 @@ public sealed class CoastlineMotion : IDisposable
     private double displacement;
 
     public CoastlineMotionState Observe(CapturedFrame frame, byte[] masks, int width, int height, int feetX, int feetY,
-        TimeSpan now, CoastlineDecision previousAction)
+        TimeSpan now, CoastlineDecision previousAction, CoastlineObservation observation = default)
     {
         using var bgra = CapturedFrameMat.Create(frame);
         using var small = new Mat();
@@ -60,8 +60,19 @@ public sealed class CoastlineMotion : IDisposable
         {
             if (Math.Abs(x - feetX) < width * .065 && y > feetY - height * .24 && y < feetY + height * .06)
                 continue;
-            if ((masks[y * width + x] & 6) == 2)
+            var value = masks[y * width + x];
+            if (observation.SeaOnlyFallback)
+            {
+                if (observation.SeaEdge is not { } edge ||
+                    Math.Abs(x - edge.X) > width * .15 ||
+                    y < edge.Y + edge.Slope * (x - edge.X) + height * .04 || (value & 5) != 0)
+                    continue;
                 ground[y * width + x] = 255;
+            }
+            else if ((value & 6) == 2)
+            {
+                ground[y * width + x] = 255;
+            }
         }
         using var groundMask = Mat.FromPixelData(height, width, MatType.CV_8UC1, ground);
         previousPoints = Cv2.GoodFeaturesToTrack(gray, 80, .02, 7, groundMask, 3, false, .04);

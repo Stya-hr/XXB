@@ -44,7 +44,7 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                 if (options.Reel && frame.Bite)
                 {
                     Enter(FishingStage.Reel, now, FishingTransitionReason.BiteDetected);
-                    return [];
+                    return [new(ActionKind.PressLeft, ReelOnly: true)];
                 }
                 if (!options.AutoFind)
                     return [];
@@ -156,7 +156,7 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                 if (frame.Bite)
                 {
                     Enter(FishingStage.Reel, now, FishingTransitionReason.BiteDetected);
-                    return [];
+                    return [new(ActionKind.PressLeft, ReelOnly: true)];
                 }
                 if (now - entered >= TimeSpan.FromSeconds(options.BiteTimeout))
                 {
@@ -195,7 +195,8 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                 if (options.Stamina && frame.LowStamina)
                     return [new(ActionKind.ReleaseLeft, ReelOnly: true)];
                 return frame.RedLine
-                    ? [new(ActionKind.ReleaseLeft, ReelOnly: true), new(ActionKind.ClickLeft, X: 2, ReelOnly: true)]
+                    ? [new(ActionKind.ReleaseLeft, ReelOnly: true),
+                        new(ActionKind.ClickLeft, X: Math.Clamp(options.ReelVision.RedLineClickCount, 1, 10), ReelOnly: true)]
                     : [new(ActionKind.PressLeft, ReelOnly: true)];
 
             default:

@@ -4,6 +4,10 @@ namespace XXB.Core.Fishing;
 
 public sealed record FishingOptions
 {
+    public const int MinimumBiteCaptureIntervalMilliseconds = 5;
+    public const int MaximumBiteCaptureIntervalMilliseconds = 100;
+    public const int DefaultBiteCaptureIntervalMilliseconds = 5;
+
     public int LeftStart { get; init; } = 20;
     public int LeftEnd { get; init; } = 40;
     public int RightStart { get; init; } = 60;
@@ -11,6 +15,7 @@ public sealed record FishingOptions
     public double RangeDwell { get; init; } = 0.5;
     public double FloatTimeout { get; init; } = 0.5;
     public double BiteTimeout { get; init; } = 12;
+    public int BiteCaptureIntervalMilliseconds { get; init; } = DefaultBiteCaptureIntervalMilliseconds;
     public double MouseScaleX { get; init; } = 3.22;
     public double MouseScaleY { get; init; } = 4.60;
     public int ForwardMilliseconds { get; init; } = 150;
@@ -49,6 +54,8 @@ public sealed record StaminaVisionOptions
 
 public sealed record ReelVisionOptions(int BiteThreshold = 80, int LineSegments = 9, int LooseSegments = 3, int SegmentPixels = 10)
 {
+    public int RedLineThicknessThreshold { get; init; } = 8;
+    public int RedLineClickCount { get; init; } = 1;
     public WindowRegion BiteRegion { get; init; } = WindowRegion.Full;
     public WindowRegion TensionRegion { get; init; } = new(400, 300, 1380, 350);
     public Dictionary<FishingImageSlot, ImageSearchOptions>? ImageSearches { get; init; }

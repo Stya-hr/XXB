@@ -9,6 +9,7 @@ namespace XXB.Desktop.Session;
 
 internal sealed partial class WorkingSession
 {
+    private static readonly TimeSpan DefaultFishingFrameDelay = TimeSpan.FromMilliseconds(33);
     private readonly FishingInput input = new();
     private long patrolMovementUntil;
     private bool isReeling;
@@ -38,6 +39,9 @@ internal sealed partial class WorkingSession
         CoastlinePatrol? coast = null;
         CoastlineDecision previousCoastAction = default;
         var clock = Stopwatch.StartNew();
+        var biteCaptureDelay = TimeSpan.FromMilliseconds(Math.Clamp(options.BiteCaptureIntervalMilliseconds,
+            FishingOptions.MinimumBiteCaptureIntervalMilliseconds,
+            FishingOptions.MaximumBiteCaptureIntervalMilliseconds));
         var lastClick = TimeSpan.FromSeconds(-1);
         var nextBiteScan = TimeSpan.Zero;
         var searchDelay = TimeSpan.FromSeconds(options.AutoFind ? findOptions.WaitSeconds : 0);
@@ -45,14 +49,31 @@ internal sealed partial class WorkingSession
         long sequence = 0;
         string? loggedNewCatchCue = null;
         var nextNewCatchClick = TimeSpan.Zero;
+        var currentCaptureDelay = DefaultFishingFrameDelay;
+        capture.SetFrameDelay(currentCaptureDelay);
+        void UpdateCaptureDelay(FishingStage stage)
+        {
+            var requestedDelay = stage == FishingStage.Bite
+                ? biteCaptureDelay
+                : DefaultFishingFrameDelay;
+            if (requestedDelay == currentCaptureDelay)
+                return;
+
+            currentCaptureDelay = requestedDelay;
+            capture.SetFrameDelay(requestedDelay);
+        }
         try
         {
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (fish is not null)
+                UpdateCaptureDelay(cycle.Stage);
+                var frameStage = cycle.Stage;
+                var needsFishDetection = frameStage is FishingStage.Search or FishingStage.Align or
+                    FishingStage.Cast or FishingStage.Drag;
+                if (needsFishDetection && fish is not null)
                     UpdateRoute(fish, InferenceTask.Detection);
-                var needPatrol = options.AutoPatrol && cycle.Stage == FishingStage.Search && clock.Elapsed >= searchCooldown;
+                var needPatrol = options.AutoPatrol && frameStage == FishingStage.Search && clock.Elapsed >= searchCooldown;
                 if (needPatrol)
                     UpdateRoute(line, InferenceTask.LineSegmentation, useCoast ? coastOptions.Model ?? "" : null);
 
@@ -107,7 +128,7 @@ internal sealed partial class WorkingSession
                     : Task.FromResult<CoastlineObservation?>(null);
                 WindowRegion? searchRegion = null;
                 Task<FishingDetections> fishTask;
-                if (fish?.Model is not { } fishModel)
+                if (!needsFishDetection || fish?.Model is not { } fishModel)
                 {
                     fishTask = Task.FromResult(default(FishingDetections));
                 }
@@ -186,10 +207,20 @@ internal sealed partial class WorkingSession
                 var listen = options.Reel && stage == FishingStage.Search && now >= nextBiteScan;
                 if (listen)
                     nextBiteScan = now + TimeSpan.FromMilliseconds(150);
+                TimeSpan? biteRecognitionElapsed = null;
                 var observed = vision is null
                     ? new FishingFrame(fishPosition, floatPosition, false, false, false)
-                    : await Task.Run(() => vision.Observe(frame, stage, fishPosition, floatPosition,
-                        listen), cancellationToken);
+                    : await Task.Run(() =>
+                    {
+                        if (stage != FishingStage.Bite && !listen)
+                            return vision.Observe(frame, stage, fishPosition, floatPosition, listen);
+
+                        var startedAt = Stopwatch.GetTimestamp();
+                        var result = vision.Observe(frame, stage, fishPosition, floatPosition, listen);
+                        biteRecognitionElapsed = Stopwatch.GetElapsedTime(startedAt);
+                        return result;
+                    }, cancellationToken);
+                var biteDetectedAt = observed.Bite ? Stopwatch.GetTimestamp() : (long?)null;
                 cancellationToken.ThrowIfCancellationRequested();
                 if (capture.Latest.Frame is not { } active || active.Window != frame.Window || active.ProcessId != frame.ProcessId)
                 {
@@ -206,6 +237,16 @@ internal sealed partial class WorkingSession
                     Log(LogLevel.Normal, "钓鱼", $"新收获对话首段匹配标记：{cue}，开始点击识别区域");
                 }
                 var actions = cycle.Tick(observed, now);
+                TimeSpan? bitePressElapsed = null;
+                if (cycle.LastTransition is { Reason: FishingTransitionReason.BiteDetected } &&
+                    biteDetectedAt is { } detectedAt && actions.Length == 1 &&
+                    actions[0].Kind == ActionKind.PressLeft)
+                {
+                    input.Apply(frame, actions[0], SafeMode, BackgroundReel);
+                    bitePressElapsed = Stopwatch.GetElapsedTime(detectedAt);
+                    actions = [];
+                }
+                UpdateCaptureDelay(cycle.Stage);
                 if (stage != FishingStage.Search && cycle.Stage == FishingStage.Search)
                 {
                     nextBiteScan = now + TimeSpan.FromSeconds(2);
@@ -235,7 +276,7 @@ internal sealed partial class WorkingSession
                 };
                 SetPhase(ModuleId.Fishing, phase);
                 if (runLog is not null && cycle.LastTransition is { } transition)
-                    LogFishingTransition(transition, phase);
+                    LogFishingTransition(transition, phase, biteRecognitionElapsed, bitePressElapsed);
                 foreach (var action in actions)
                 {
                     if (action.Kind == ActionKind.ClickLeft)
@@ -291,6 +332,7 @@ internal sealed partial class WorkingSession
         }
         finally
         {
+            capture.SetFrameDelay(DefaultFishingFrameDelay);
             FishingPreview = null;
             ReleaseFishingInput();
         }
@@ -310,7 +352,9 @@ internal sealed partial class WorkingSession
             $"｜启用项：{(steps.Count == 0 ? "无" : string.Join(" - ", steps))}";
     }
 
-    private void LogFishingTransition(FishingTransition transition, string phase)
+    private void LogFishingTransition(
+        FishingTransition transition, string phase, TimeSpan? biteRecognitionElapsed = null,
+        TimeSpan? bitePressElapsed = null)
     {
         var message = transition.Reason switch
         {
@@ -324,6 +368,13 @@ internal sealed partial class WorkingSession
             FishingTransitionReason.DragUnverified or FishingTransitionReason.DragAligned =>
                 $"拖漂阶段结束，进入{phase}",
             FishingTransitionReason.DragLimit => $"拖漂达到调整上限，返回{phase}",
+            FishingTransitionReason.BiteDetected when biteRecognitionElapsed is { } recognition &&
+                bitePressElapsed is { } press =>
+                $"检测到咬钩，识别耗时{recognition.TotalMilliseconds:F0}ms，按键投递延迟{press.TotalMilliseconds:F1}ms，进入{phase}",
+            FishingTransitionReason.BiteDetected when biteRecognitionElapsed is { } recognition =>
+                $"检测到咬钩，识别耗时{recognition.TotalMilliseconds:F0}ms，进入{phase}",
+            FishingTransitionReason.BiteDetected when bitePressElapsed is { } press =>
+                $"检测到咬钩，按键投递延迟{press.TotalMilliseconds:F1}ms，进入{phase}",
             FishingTransitionReason.BiteDetected => $"检测到咬钩，进入{phase}",
             FishingTransitionReason.BiteTimeout => $"未检测到咬钩，返回{phase}",
             FishingTransitionReason.NewCatch => $"识别到新收获｜首段匹配标记：{transition.Evidence ?? "未知"}｜返回{phase}",

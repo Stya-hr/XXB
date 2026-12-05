@@ -30,7 +30,7 @@ internal sealed partial class WorkingSession
         var run = new SessionRun();
         calibrationRun = run;
         calibrationResult = default;
-        CalibrationStatus = "请切回已绑定的游戏窗口";
+        CalibrationStatus = "正在加载找鱼模型";
         UpdateCapture();
         Log(LogLevel.Normal, "校准", "开始测定拖漂系数");
         Notify();
@@ -77,6 +77,8 @@ internal sealed partial class WorkingSession
         {
             using var model = await Task.Run(() =>
                 OpenYoloModel(YoloModelKind.Fish, route.Model, route.Backend, token), token);
+            CalibrationStatus = "找鱼模型已加载，请切回已绑定的游戏窗口";
+            Notify();
             var wait = Stopwatch.StartNew();
             while (wait.Elapsed < TimeSpan.FromSeconds(12))
             {
@@ -88,12 +90,12 @@ internal sealed partial class WorkingSession
                 }
                 await Task.Delay(100, token);
             }
-            await Task.Delay(350, token);
-            input.Apply(ActiveFrame(), new FishingAction(ActionKind.PressLeft), SafeMode, false);
-            if (!input.IsLeftHeld)
-                throw new InvalidOperationException("未能按住左键。");
-            CalibrationStatus = "正在采样";
+            if (target is null)
+                throw new InvalidOperationException("12 秒内未检测到已绑定游戏窗口处于前台。");
+
+            CalibrationStatus = "游戏窗口已就绪，正在准备识别";
             Notify();
+            await Task.Delay(350, token);
             calibrationResult = await ScaleCalibration.MeasureAsync(async ct =>
             {
                 var timeout = Stopwatch.StartNew();
@@ -109,7 +111,26 @@ internal sealed partial class WorkingSession
                     await Task.Delay(20, ct);
                 }
                 throw new InvalidOperationException("校准期间没有新画面。");
-            }, (x, y) => input.Apply(ActiveFrame(), new FishingAction(ActionKind.Move, x, y), SafeMode, false), token);
+            },
+            (x, y) => input.Apply(ActiveFrame(), new FishingAction(ActionKind.Move, x, y), SafeMode, false),
+            () =>
+            {
+                input.Apply(ActiveFrame(), new FishingAction(ActionKind.PressLeft), SafeMode, false);
+                if (!input.IsLeftHeld)
+                    throw new InvalidOperationException("未能按住左键。");
+            },
+            stage =>
+            {
+                CalibrationStatus = stage switch
+                {
+                    ScaleCalibrationStage.WaitingForFloat => "正在识别水漂",
+                    ScaleCalibrationStage.WaitingForFishAndFloat => "水漂已识别，正在识别鱼",
+                    ScaleCalibrationStage.MeasuringHorizontal => "鱼和水漂已识别，正在测量 X 轴",
+                    ScaleCalibrationStage.MeasuringVertical => "正在测量 Y 轴",
+                    _ => CalibrationStatus
+                };
+                Notify();
+            }, token);
             _ = ActiveFrame();
             CalibrationStatus = calibrationResult is (null, null)
                 ? "没有有效样本" : $"建议系数 X {calibrationResult.X?.ToString("F2") ?? "无"}，Y {calibrationResult.Y?.ToString("F2") ?? "无"}";

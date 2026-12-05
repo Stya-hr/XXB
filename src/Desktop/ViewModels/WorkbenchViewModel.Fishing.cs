@@ -125,6 +125,8 @@ internal sealed partial class WorkbenchViewModel
             Compare("抛竿功能开关", now.Options.Cast, saved.Options.Cast);
             Compare("拉线功能开关", now.Options.Reel, saved.Options.Reel);
             Compare("补充体力功能开关", now.Options.Stamina, saved.Options.Stamina);
+            Compare("咬钩彩色模板匹配", now.Options.ReelVision.ImageSearch(FishingImageSlot.Bite).ColorMatch,
+                saved.Options.ReelVision.ImageSearch(FishingImageSlot.Bite).ColorMatch);
             Compare("后台左键", now.BackgroundReel, saved.BackgroundReel);
             Compare("拖漂闭合验证", now.Options.CastMotion.ClosedLoop, saved.Options.CastMotion.ClosedLoop);
             if (saved.Recognition is not null)
@@ -153,6 +155,30 @@ internal sealed partial class WorkbenchViewModel
         {
             if (!string.IsNullOrEmpty(value))
                 session.SetFishingOptions(session.FishingOptions with { Coastline = session.FishingOptions.Coastline with { Model = value } });
+        }
+    }
+
+    public bool CoastlineSeaOnlyNavigation
+    {
+        get => session.FishingOptions.Coastline.AllowSeaOnlyNavigation;
+        set => session.SetFishingOptions(session.FishingOptions with
+        {
+            Coastline = session.FishingOptions.Coastline with { AllowSeaOnlyNavigation = value }
+        });
+    }
+
+    public bool BiteColorMatch
+    {
+        get => session.FishingOptions.ReelVision.ImageSearch(FishingImageSlot.Bite).ColorMatch;
+        set
+        {
+            var reel = session.FishingOptions.ReelVision;
+            var searches = new Dictionary<FishingImageSlot, ImageSearchOptions>(reel.ImageSearches ?? []);
+            searches[FishingImageSlot.Bite] = reel.ImageSearch(FishingImageSlot.Bite) with { ColorMatch = value };
+            session.SetFishingOptions(session.FishingOptions with
+            {
+                ReelVision = reel with { ImageSearches = searches }
+            });
         }
     }
 
@@ -284,8 +310,8 @@ internal sealed partial class WorkbenchViewModel
         FindFilterFields = DetectionFields.Skip(2).ToArray();
         CastTimingFields = [CastFields[2], CastFields[0], CastFields[1]];
         CastDragFields = CastFields.Skip(5).ToArray();
-        BiteDetectionFields = BiteFields.Take(2).ToArray();
-        TensionDetectionFields = ReelFields.Take(3).ToArray();
+        BiteDetectionFields = BiteFields.Take(5).ToArray();
+        TensionDetectionFields = ReelFields.Take(5).ToArray();
         PatrolFindRegion = new(session, PickPreviewRegion, RecognitionRegion.PatrolFind, "寻路时找鱼");
         GeneralFindRegion = new(session, PickPreviewRegion, RecognitionRegion.GeneralFind, "其他阶段找鱼");
         BiteRegion = new(session, PickPreviewRegion, RecognitionRegion.Bite, "咬钩检测区域");
@@ -310,7 +336,25 @@ internal sealed partial class WorkbenchViewModel
         BiteFields =
         [
             Field("咬钩超时", 1, 300, o => (int)Math.Round(o.BiteTimeout), (o, x) => o with { BiteTimeout = x }, "s"),
+            Field("咬钩截图间隔", FishingOptions.MinimumBiteCaptureIntervalMilliseconds,
+                FishingOptions.MaximumBiteCaptureIntervalMilliseconds,
+                o => o.BiteCaptureIntervalMilliseconds,
+                (o, x) => o with { BiteCaptureIntervalMilliseconds = x }, "ms"),
             ReelField("咬钩模板阈值", 1, 99, o => o.BiteThreshold, (o, x) => o with { BiteThreshold = x }, "%"),
+            BiteSearchField("模板最小缩放", ImageSearchOptions.MinimumScalePercentLimit,
+                o => o.MinimumScalePercent,
+                (o, x) => o with
+                {
+                    MinimumScalePercent = x,
+                    MaximumScalePercent = Math.Max(x, o.MaximumScalePercent)
+                }),
+            BiteSearchField("模板最大缩放", ImageSearchOptions.MinimumScalePercentLimit,
+                o => o.MaximumScalePercent,
+                (o, x) => o with
+                {
+                    MinimumScalePercent = Math.Min(o.MinimumScalePercent, x),
+                    MaximumScalePercent = x
+                }),
             .. RegionFields("咬钩", RecognitionRegion.Bite)
         ];
         ReelFields =
@@ -318,6 +362,8 @@ internal sealed partial class WorkbenchViewModel
             ReelField("张力分段数", 2, 30, o => o.LineSegments, (o, x) => o with { LineSegments = x, LooseSegments = Math.Min(x - 1, o.LooseSegments) }),
             ReelField("松线段数阈值", 1, 29, o => o.LooseSegments, (o, x) => o with { LooseSegments = Math.Min(x, o.LineSegments - 1) }),
             ReelField("每段最少红像素", 1, 500, o => o.SegmentPixels, (o, x) => o with { SegmentPixels = x }),
+            ReelField("红线厚度阈值", 1, 20, o => o.RedLineThicknessThreshold, (o, x) => o with { RedLineThicknessThreshold = x }, "px"),
+            ReelField("红线触发点击次数", 1, 10, o => o.RedLineClickCount, (o, x) => o with { RedLineClickCount = x }, "次"),
             .. RegionFields("张力", RecognitionRegion.Tension)
         ];
         StaminaFields = RegionFields("体力", RecognitionRegion.Stamina);
@@ -350,6 +396,18 @@ internal sealed partial class WorkbenchViewModel
     private FishingField ReelField(string name, int min, int max, Func<ReelVisionOptions, int> get,
         Func<ReelVisionOptions, int, ReelVisionOptions> set, string unit = "") =>
         Field(name, min, max, o => get(o.ReelVision), (o, x) => o with { ReelVision = set(o.ReelVision, x) }, unit);
+
+    private FishingField BiteSearchField(string name, int minimum, Func<ImageSearchOptions, int> get,
+        Func<ImageSearchOptions, int, ImageSearchOptions> set) =>
+        Field(name, minimum, ImageSearchOptions.MaximumScalePercentLimit,
+            o => get(o.ReelVision.ImageSearch(FishingImageSlot.Bite)),
+            (o, value) =>
+            {
+                var reel = o.ReelVision;
+                var searches = new Dictionary<FishingImageSlot, ImageSearchOptions>(reel.ImageSearches ?? []);
+                searches[FishingImageSlot.Bite] = set(reel.ImageSearch(FishingImageSlot.Bite), value);
+                return o with { ReelVision = reel with { ImageSearches = searches } };
+            }, "%");
 
     private FishingField CoastTime(string name, Func<CoastlineOptions, double> get, Func<CoastlineOptions, double, CoastlineOptions> set, string actionKey = "") =>
         Field(name, 0, 15000, o => (int)Math.Round(get(o.Coastline) * 1000), (o, x) => o with { Coastline = set(o.Coastline, x / 1000d) }, "ms", actionKey);

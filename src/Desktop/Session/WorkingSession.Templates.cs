@@ -11,7 +11,8 @@ internal sealed partial class WorkingSession
     private sealed record FishingTemplateEntry(string Name, JsonElement? Legacy, FishingPreset? Preset);
     private static readonly WindowRegion BuiltinStaminaRegion = new(1528, 833, 27, 46);
     private static readonly WindowRegion PreviousBuiltinStaminaRegion = new(1561, 886, 41, 31);
-    private const int BuiltinPresetVersion = 3;
+    private const int PreviousDefaultBiteCaptureIntervalMilliseconds = 20;
+    private const int BuiltinPresetVersion = 4;
     private const string ReelOnlyTemplateName = "仅识别拉线（后台）";
     private const string DefaultFishingTemplateName = ReelOnlyTemplateName;
 
@@ -25,6 +26,7 @@ internal sealed partial class WorkingSession
         if (version < BuiltinPresetVersion)
         {
             templates = MigrateBuiltinStaminaRegions(templates);
+            templates = MigrateBuiltinBiteCaptureIntervals(templates);
             migrateTemplates = true;
         }
         var builtins = CreateBuiltinPresets(version);
@@ -112,6 +114,26 @@ internal sealed partial class WorkingSession
                     Options = preset.Options with
                     {
                         StaminaVision = stamina with { Region = BuiltinStaminaRegion }
+                    }
+                }
+            };
+        }).ToArray();
+
+    private static FishingTemplateEntry[] MigrateBuiltinBiteCaptureIntervals(IReadOnlyList<FishingTemplateEntry> entries) =>
+        entries.Select(item =>
+        {
+            if (item.Name is not ("海钓" or "湖钓" or ReelOnlyTemplateName) ||
+                item.Preset is not { } preset ||
+                preset.Options.BiteCaptureIntervalMilliseconds != PreviousDefaultBiteCaptureIntervalMilliseconds)
+                return item;
+
+            return item with
+            {
+                Preset = preset with
+                {
+                    Options = preset.Options with
+                    {
+                        BiteCaptureIntervalMilliseconds = FishingOptions.DefaultBiteCaptureIntervalMilliseconds
                     }
                 }
             };

@@ -218,7 +218,7 @@ public sealed class FishingVision : IDisposable
             }
             return filled;
         }
-        if (Enumerable.Range(1, 9).Select(sample => CrossSection(sample, 9, 10)).Order().ElementAt(4) > 8 ||
+        if (Enumerable.Range(1, 9).Select(sample => CrossSection(sample, 9, 10)).Order().ElementAt(4) > options.RedLineThicknessThreshold ||
             Enumerable.Range(1, 40).Count(sample => CrossSection(sample, 40, 2) > 0) < 28)
             return false;
 

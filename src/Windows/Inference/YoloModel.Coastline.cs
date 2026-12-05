@@ -116,10 +116,11 @@ public sealed partial class YoloModel
         var feetY = reference.FeetY / 4;
         if (preview is not null)
             preview.Mask = new(masks, gridWidth, 0, 0, 4, Coastline: true);
-        var observation = CoastlineObservation.FromMasks(masks, gridWidth, gridHeight, feetX, feetY);
+        var observation = CoastlineObservation.FromMasks(masks, gridWidth, gridHeight, feetX, feetY,
+            options.AllowSeaOnlyNavigation);
         return motion is null ? observation : observation with
         {
-            Motion = motion.Observe(frame, masks, gridWidth, gridHeight, feetX, feetY, now, previous)
+            Motion = motion.Observe(frame, masks, gridWidth, gridHeight, feetX, feetY, now, previous, observation)
         };
     }
 

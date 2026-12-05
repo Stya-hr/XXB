@@ -2,17 +2,33 @@ using System.Diagnostics;
 
 namespace XXB.Core.Fishing;
 
+public enum ScaleCalibrationStage
+{
+    WaitingForFloat,
+    WaitingForFishAndFloat,
+    MeasuringHorizontal,
+    MeasuringVertical
+}
+
 public static class ScaleCalibration
 {
     public static async Task<(double? X, double? Y)> MeasureAsync(
         Func<CancellationToken, Task<(FishingPoint? Fish, FishingPoint? Float)>> detect,
-        Action<int, int> move, CancellationToken cancellationToken)
+        Action<int, int> move, Action beginDrag, Action<ScaleCalibrationStage>? stageChanged,
+        CancellationToken cancellationToken)
     {
+        stageChanged?.Invoke(ScaleCalibrationStage.WaitingForFloat);
         await WaitForAsync(pair => pair.Float.HasValue, TimeSpan.FromSeconds(5),
             "5 秒内未检测到水漂。");
+        stageChanged?.Invoke(ScaleCalibrationStage.WaitingForFishAndFloat);
         await WaitForAsync(pair => pair.Fish.HasValue && pair.Float.HasValue, TimeSpan.FromSeconds(10),
             "10 秒内未同时检测到鱼和水漂。");
-        return (await MeasureAxisAsync(horizontal: true), await MeasureAxisAsync(horizontal: false));
+        beginDrag();
+        stageChanged?.Invoke(ScaleCalibrationStage.MeasuringHorizontal);
+        var horizontal = await MeasureAxisAsync(horizontal: true);
+        stageChanged?.Invoke(ScaleCalibrationStage.MeasuringVertical);
+        var vertical = await MeasureAxisAsync(horizontal: false);
+        return (horizontal, vertical);
 
         async Task WaitForAsync(Func<(FishingPoint? Fish, FishingPoint? Float), bool> ready, TimeSpan timeout, string error)
         {

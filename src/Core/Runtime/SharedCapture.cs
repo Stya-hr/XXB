@@ -11,6 +11,7 @@ public sealed class SharedCapture : IDisposable, IAsyncDisposable
     private readonly TimeSpan frameAge;
     private readonly object gate = new();
     private readonly TaskCompletionSource workerStopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TimeSpan frameDelay = TimeSpan.FromMilliseconds(33);
     private Snapshot latest = new(Empty, 0);
     private WindowIdentity? target;
     private long generation;
@@ -32,6 +33,21 @@ public sealed class SharedCapture : IDisposable, IAsyncDisposable
             var snapshot = Volatile.Read(ref latest);
             return snapshot.Result.Frame is not null && Stopwatch.GetElapsedTime(snapshot.Timestamp) >= frameAge
                 ? Stale : snapshot.Result;
+        }
+    }
+
+    public void SetFrameDelay(TimeSpan delay)
+    {
+        if (delay < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(delay));
+
+        lock (gate)
+        {
+            if (disposed || frameDelay == delay)
+                return;
+
+            frameDelay = delay;
+            Monitor.PulseAll(gate);
         }
     }
 
@@ -130,7 +146,7 @@ public sealed class SharedCapture : IDisposable, IAsyncDisposable
                     var capturedAt = Stopwatch.GetTimestamp();
                     Volatile.Write(ref latest, new Snapshot(result, capturedAt));
                     retryAt = result.Frame is null ? capturedAt + Stopwatch.Frequency / 2 : 0;
-                    Monitor.Wait(gate, result.Frame is null ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromMilliseconds(33));
+                    Monitor.Wait(gate, result.Frame is null ? TimeSpan.FromMilliseconds(500) : frameDelay);
                 }
             }
         }

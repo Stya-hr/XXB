@@ -60,6 +60,14 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
                 values.ValueKind == JsonValueKind.Object
                 ? FishingRegionMigration.Restore(settings.Fishing ?? new(), values, out migrateSettings)
                 : settings.Fishing;
+            if (fishing is { BiteCaptureIntervalMilliseconds: PreviousDefaultBiteCaptureIntervalMilliseconds } oldDefault)
+            {
+                fishing = oldDefault with
+                {
+                    BiteCaptureIntervalMilliseconds = FishingOptions.DefaultBiteCaptureIntervalMilliseconds
+                };
+                migrateSettings = true;
+            }
             settings = settings with
             {
                 Region = (settings.Region ?? DefaultOcrRegion).Normalize(),
