@@ -49,6 +49,10 @@ internal sealed partial class WorkingSession
         long sequence = 0;
         string? loggedNewCatchCue = null;
         var nextNewCatchClick = TimeSpan.Zero;
+        var redLineClickHoldMilliseconds = Math.Clamp(options.ReelVision.RedLineClickHoldMilliseconds,
+            ReelVisionOptions.MinimumRedLineClickTimingMilliseconds, ReelVisionOptions.MaximumRedLineClickTimingMilliseconds);
+        var redLineClickIntervalMilliseconds = Math.Clamp(options.ReelVision.RedLineClickIntervalMilliseconds,
+            ReelVisionOptions.MinimumRedLineClickTimingMilliseconds, ReelVisionOptions.MaximumRedLineClickTimingMilliseconds);
         var currentCaptureDelay = DefaultFishingFrameDelay;
         capture.SetFrameDelay(currentCaptureDelay);
         void UpdateCaptureDelay(FishingStage stage)
@@ -289,13 +293,13 @@ internal sealed partial class WorkingSession
                         for (var click = 0; click < Math.Max(1, action.X); click++)
                         {
                             if (click != 0)
-                                await Task.Delay(60, cancellationToken);
+                                await Task.Delay(redLineClickIntervalMilliseconds, cancellationToken);
                             cancellationToken.ThrowIfCancellationRequested();
                             if (capture.Latest.Frame is not { } clickFrame || clickFrame.Window != frame.Window ||
                                 clickFrame.ProcessId != frame.ProcessId)
                                 break;
                             input.Apply(frame, action with { Kind = ActionKind.PressLeft }, SafeMode, BackgroundReel);
-                            try { await Task.Delay(50, cancellationToken); }
+                            try { await Task.Delay(redLineClickHoldMilliseconds, cancellationToken); }
                             finally { input.ReleaseMouse(); }
                         }
                     }

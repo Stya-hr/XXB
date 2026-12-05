@@ -11,8 +11,8 @@ internal sealed partial class WorkingSession
     private sealed record FishingTemplateEntry(string Name, JsonElement? Legacy, FishingPreset? Preset);
     private static readonly WindowRegion BuiltinStaminaRegion = new(1528, 833, 27, 46);
     private static readonly WindowRegion PreviousBuiltinStaminaRegion = new(1561, 886, 41, 31);
-    private const int PreviousDefaultBiteCaptureIntervalMilliseconds = 20;
-    private const int BuiltinPresetVersion = 4;
+    private const int PreviousDefaultBiteCaptureIntervalMilliseconds = 5;
+    private const int BuiltinPresetVersion = 5;
     private const string ReelOnlyTemplateName = "仅识别拉线（后台）";
     private const string DefaultFishingTemplateName = ReelOnlyTemplateName;
 

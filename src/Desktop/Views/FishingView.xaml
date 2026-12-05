@@ -677,6 +677,9 @@
                                 </Grid>
                                 <ContentControl ContentTemplate="{StaticResource FishingRangeEditor}" Content="{Binding LeftAlignment}" Focusable="False" />
                                 <ContentControl ContentTemplate="{StaticResource FishingRangeEditor}" Content="{Binding RightAlignment}" Focusable="False" />
+                                <Border Style="{StaticResource FishingDivider}" />
+                                <TextBlock Text="鱼群预览" Style="{StaticResource FishingHeading}" />
+                                <ItemsControl Style="{StaticResource FishingFieldList}" ItemsSource="{Binding FishSchoolFields}" />
                             </StackPanel>
                         </controls:FishingColumns.Right>
                     </controls:FishingColumns>

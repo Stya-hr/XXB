@@ -286,6 +286,7 @@ internal sealed partial class WorkbenchViewModel
     public IReadOnlyList<FishingField> DockMovementFields { get; private set; } = [];
     public IReadOnlyList<FishingField> FloatConfidenceFields { get; private set; } = [];
     public IReadOnlyList<FishingField> FindFilterFields { get; private set; } = [];
+    public IReadOnlyList<FishingField> FishSchoolFields { get; private set; } = [];
     public IReadOnlyList<FishingField> CastTimingFields { get; private set; } = [];
     public IReadOnlyList<FishingField> CastDragFields { get; private set; } = [];
     public IReadOnlyList<FishingField> BiteDetectionFields { get; private set; } = [];
@@ -308,10 +309,17 @@ internal sealed partial class WorkbenchViewModel
         DockMovementFields = CoastlineFields.Skip(6).Take(3).ToArray();
         FloatConfidenceFields = DetectionFields.Take(2).ToArray();
         FindFilterFields = DetectionFields.Skip(2).ToArray();
+        FishSchoolFields =
+        [
+            Field("最少鱼数", 2, 20, o => o.FishSchoolMinimumCount,
+                (o, x) => o with { FishSchoolMinimumCount = x }, "条", "鱼群预览"),
+            Field("鱼中心间距", 10, 1000, o => o.FishSchoolCenterDistancePixels,
+                (o, x) => o with { FishSchoolCenterDistancePixels = x }, "px", "鱼群预览")
+        ];
         CastTimingFields = [CastFields[2], CastFields[0], CastFields[1]];
         CastDragFields = CastFields.Skip(5).ToArray();
         BiteDetectionFields = BiteFields.Take(5).ToArray();
-        TensionDetectionFields = ReelFields.Take(5).ToArray();
+        TensionDetectionFields = ReelFields.Take(7).ToArray();
         PatrolFindRegion = new(session, PickPreviewRegion, RecognitionRegion.PatrolFind, "寻路时找鱼");
         GeneralFindRegion = new(session, PickPreviewRegion, RecognitionRegion.GeneralFind, "其他阶段找鱼");
         BiteRegion = new(session, PickPreviewRegion, RecognitionRegion.Bite, "咬钩检测区域");
@@ -329,7 +337,8 @@ internal sealed partial class WorkbenchViewModel
 
     private IEnumerable<FishingField> AllFishingFields =>
         CommonFields.Concat(WhiteLineFields).Concat(CoastlineFields).Concat(DetectionFields).Concat(FindFields)
-            .Concat(AlignFields).Concat(CastFields).Concat(BiteFields).Concat(ReelFields).Concat(StaminaFields);
+            .Concat(FishSchoolFields).Concat(AlignFields).Concat(CastFields).Concat(BiteFields).Concat(ReelFields)
+            .Concat(StaminaFields);
 
     private void InitializeVisionFields()
     {
@@ -364,6 +373,12 @@ internal sealed partial class WorkbenchViewModel
             ReelField("每段最少红像素", 1, 500, o => o.SegmentPixels, (o, x) => o with { SegmentPixels = x }),
             ReelField("红线厚度阈值", 1, 20, o => o.RedLineThicknessThreshold, (o, x) => o with { RedLineThicknessThreshold = x }, "px"),
             ReelField("红线触发点击次数", 1, 10, o => o.RedLineClickCount, (o, x) => o with { RedLineClickCount = x }, "次"),
+            ReelField("红线点击按下时长", ReelVisionOptions.MinimumRedLineClickTimingMilliseconds,
+                ReelVisionOptions.MaximumRedLineClickTimingMilliseconds,
+                o => o.RedLineClickHoldMilliseconds, (o, x) => o with { RedLineClickHoldMilliseconds = x }, "ms"),
+            ReelField("红线松开后间隔", ReelVisionOptions.MinimumRedLineClickTimingMilliseconds,
+                ReelVisionOptions.MaximumRedLineClickTimingMilliseconds,
+                o => o.RedLineClickIntervalMilliseconds, (o, x) => o with { RedLineClickIntervalMilliseconds = x }, "ms"),
             .. RegionFields("张力", RecognitionRegion.Tension)
         ];
         StaminaFields = RegionFields("体力", RecognitionRegion.Stamina);

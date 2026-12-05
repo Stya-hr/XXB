@@ -174,8 +174,13 @@ public sealed class PreviewCanvas : FrameworkElement
             else
                 CopyFrame(next);
         }
-        if (!ReferenceEquals(detail, overlays) || (flags & PreviewMarker.School) != (markers & PreviewMarker.School))
-            schools = (flags & PreviewMarker.School) != 0 && overlays?.Detections.Boxes is { } boxes ? GroupFish(boxes) : [];
+        var schoolSettingsChanged = options?.FishSchoolMinimumCount != fishing.FishSchoolMinimumCount ||
+                                    options?.FishSchoolCenterDistancePixels != fishing.FishSchoolCenterDistancePixels;
+        if (!ReferenceEquals(detail, overlays) || schoolSettingsChanged ||
+            (flags & PreviewMarker.School) != (markers & PreviewMarker.School))
+            schools = (flags & PreviewMarker.School) != 0 && overlays?.Detections.Boxes is { } boxes
+                ? GroupFish(boxes, fishing.FishSchoolMinimumCount, fishing.FishSchoolCenterDistancePixels)
+                : [];
         var mask = (flags & PreviewMarker.Mask) != 0 ? overlays?.Patrol?.Mask : null;
         if (!ReferenceEquals(mask, paintedMask))
         {
@@ -379,10 +384,12 @@ public sealed class PreviewCanvas : FrameworkElement
         drawing.DrawGeometry(null, RingPen, path);
     }
 
-    private static IReadOnlyList<Rect> GroupFish(IReadOnlyList<DetectionBox> detections)
+    private static IReadOnlyList<Rect> GroupFish(IReadOnlyList<DetectionBox> detections, int minimumCount,
+        int centerDistancePixels)
     {
-        const int distanceSquared = 150 * 150;
-        const int minimumCount = 4;
+        minimumCount = Math.Max(1, minimumCount);
+        var distancePixels = Math.Max(1, centerDistancePixels);
+        var distanceSquared = (double)distancePixels * distancePixels;
         var remaining = detections.Where(box => box.ClassId == 0).ToList();
         var schools = new List<Rect>();
         while (remaining.Count >= minimumCount)
