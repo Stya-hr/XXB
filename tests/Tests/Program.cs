@@ -233,7 +233,13 @@ internal static partial class Program
             fishingLog.ObserveRedLine(FishingStage.Reel, true),
             "leaving the reel stage resets red-line log deduplication");
 
-        var redLineCycle = new FishingCycle(new() { AutoFind = false });
+        Check(new ReelVisionOptions().RedLineClickCount == 1,
+            "red-line click count defaults to one");
+        var redLineCycle = new FishingCycle(new()
+        {
+            AutoFind = false,
+            ReelVision = new() { RedLineClickCount = 2 }
+        });
         redLineCycle.Tick(new(default, default, true, false, false), TimeSpan.Zero);
         var redLineActions = redLineCycle.Tick(new(default, default, false, false, true),
             TimeSpan.FromMilliseconds(100));
@@ -241,7 +247,7 @@ internal static partial class Program
                 new FishingAction(ActionKind.ReleaseLeft, ReelOnly: true),
                 new FishingAction(ActionKind.ClickLeft, X: 2, ReelOnly: true)
             ]),
-            "red-line logging keeps the existing release-and-double-click action");
+            "red-line logging keeps the configured release-and-double-click action");
 
         var dialogue = new NewCatchDialogueTracker();
         foreach (var cue in new[] { "第一次", "上", "了", "钓", "钩", "到" })
