@@ -31,6 +31,16 @@ internal static partial class Program
         try
         {
             Check(catalog.List(YoloModelKind.Fish).Length == 0, "missing YOLO directory has no options");
+            var customRoot = Path.Combine(root, "custom-assets");
+            Directory.CreateDirectory(Path.Combine(customRoot, "haiyang"));
+            File.WriteAllText(Path.Combine(customRoot, "haiyang", "海洋0.3_n_960.onnx"), "custom");
+            var customCatalog = new YoloModelCatalog(customRoot);
+            Check(YoloModelCatalog.Resolve(YoloModelKind.Coastline, YoloModelCatalog.CoastlineDefault,
+                    customCatalog.List(YoloModelKind.Coastline)) == "海洋0.3_n_960.onnx" &&
+                customCatalog.Migrate(YoloModelKind.Coastline, YoloModelCatalog.CoastlineDefault) == "海洋0.3_n_960.onnx" &&
+                customCatalog.RequirePath(YoloModelKind.Coastline, null) == Path.Combine(customRoot, "haiyang", "海洋0.3_n_960.onnx") &&
+                customCatalog.Migrate(YoloModelKind.Coastline, "") == "",
+                "a folder without the standard name falls back to the model it contains and leaves an unset model unset");
             var oldFishPath = Put("fish", YoloModelCatalog.FishDefault);
             Put("fish", "alternate.onnx");
             Put("fish", "notes.txt");
@@ -88,9 +98,10 @@ internal static partial class Program
                 picker.IsDropDownOpen = false;
                 File.Delete(oldFishPath);
                 picker.IsDropDownOpen = true;
-                Check(PumpUntil(() => !picker.Items.Contains(YoloModelCatalog.FishDefault), 2000) &&
-                    picker.SelectedIndex == -1 && picker.ToolTip is string && !fishBenchmark!.IsEnabled,
-                    "reopening hides a removed selection and shows the missing-model hint");
+                Check(PumpUntil(() => !picker.Items.Contains(YoloModelCatalog.FishDefault) &&
+                        Equals(picker.SelectedItem, "alternate.onnx"), 2000) &&
+                    picker.ToolTip is null && fishBenchmark!.IsEnabled,
+                    "reopening a folder whose selected model was removed falls back to the remaining model");
                 picker.IsDropDownOpen = false;
                 picker.SelectedItem = "new-model.ONNX";
                 Check(session.GetInference(InferenceTask.Detection).Model == "new-model.ONNX",

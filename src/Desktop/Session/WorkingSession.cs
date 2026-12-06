@@ -423,7 +423,9 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         catch (OperationCanceledException) when (source.IsCancellationRequested)
         {
             phases[module] = "已停止";
-            Log(LogLevel.Normal, ModuleName(module), fishingLog?.Summary(disposed ? "应用退出" : "用户停止") ?? "已停止");
+            var summary = fishingLog?.Summary(disposed ? "应用退出" : "用户停止") ?? "已停止";
+            var level = fishingLog?.HasStopReason == true ? LogLevel.Warning : LogLevel.Normal;
+            Log(level, ModuleName(module), summary);
         }
         catch (Exception error)
         {
@@ -764,6 +766,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         string? ThemeModeKey = null, bool LogCleanupEnabled = true, int LogRetentionDays = 0,
         bool OpenSourceNoticeSeen = false)
     {
-        public static Settings Default { get; } = new(null, false, DefaultOcrRegion, new(Backend.DirectML, 50), new(Backend.CPU, 50));
+        public static Settings Default { get; } = new(null, false, DefaultOcrRegion,
+            new(Backend.DirectML, 50), new(Backend.DirectML, 50));
     }
 }

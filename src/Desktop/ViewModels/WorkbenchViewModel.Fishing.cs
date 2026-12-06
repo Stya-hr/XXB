@@ -167,6 +167,20 @@ internal sealed partial class WorkbenchViewModel
         });
     }
 
+    public IReadOnlyList<string> CoastlineDirections { get; } = ["向左", "向右", "自动"];
+    public int CoastlineDirectionIndex
+    {
+        get => (int)session.FishingOptions.Coastline.Direction;
+        set
+        {
+            if (value is >= 0 and <= 2)
+                session.SetFishingOptions(session.FishingOptions with
+                {
+                    Coastline = session.FishingOptions.Coastline with { Direction = (CoastlineDirection)value }
+                });
+        }
+    }
+
     public bool BiteColorMatch
     {
         get => session.FishingOptions.ReelVision.ImageSearch(FishingImageSlot.Bite).ColorMatch;

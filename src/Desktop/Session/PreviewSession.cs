@@ -15,7 +15,7 @@ internal sealed class PreviewSession : IWorkbenchSession
     private readonly Dictionary<InferenceTask, InferenceOptions> inference = new()
     {
         [InferenceTask.Detection] = new(Backend.DirectML, 46),
-        [InferenceTask.LineSegmentation] = new(Backend.CPU, 58)
+        [InferenceTask.LineSegmentation] = new(Backend.DirectML, 58)
     };
 
     private readonly Dictionary<ModuleId, ModuleHotkey> hotkeys = [];

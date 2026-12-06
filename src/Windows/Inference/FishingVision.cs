@@ -14,7 +14,7 @@ public sealed class FishingVision : IDisposable
     private readonly ReelVisionOptions options;
     private readonly NewCatchDialogueTracker newCatchDialogue = new();
     private PaddleTextRecognizer? textRecognizer;
-    private static readonly WindowRegion ToolLabelRegion = new(1774, 885, 114, 60);
+    public static readonly WindowRegion ToolLabelRegion = new(1774, 885, 114, 60);
     public static readonly WindowRegion NewCatchRegion = new(422, 734, 1075, 335);
     private const int NewCatchDetectionDimension = 960;
     private static readonly FishingImageSlot[] SearchableSlots =
@@ -23,19 +23,22 @@ public sealed class FishingVision : IDisposable
 
     public FishingVision(string directory, ReelVisionOptions? settings = null,
         bool reelEnabled = true, string? dataDirectory = null,
-        string? ocrDirectory = null)
+        string? ocrDirectory = null, bool tabDetectionEnabled = false)
     {
         options = settings ?? new();
-        if (!reelEnabled)
+        if (!reelEnabled && !tabDetectionEnabled)
             return;
         ocrDirectory ??= Path.Combine(AppContext.BaseDirectory, "assets", "ocr");
-        var assets = new FishingImageAssets(directory, dataDirectory);
         try
         {
-            foreach (var slot in SearchableSlots)
+            if (reelEnabled)
             {
-                var config = options.ImageSearch(slot);
-                searches.Add(slot, new(assets.Read(slot, config.Asset), config, config.Asset is not null));
+                var assets = new FishingImageAssets(directory, dataDirectory);
+                foreach (var slot in SearchableSlots)
+                {
+                    var config = options.ImageSearch(slot);
+                    searches.Add(slot, new(assets.Read(slot, config.Asset), config, config.Asset is not null));
+                }
             }
             textRecognizer = new PaddleTextRecognizer(ocrDirectory);
         }
@@ -91,9 +94,7 @@ public sealed class FishingVision : IDisposable
             ? textRecognizer!.Recognize(frame, NewCatchRegion, NewCatchDetectionDimension)
             : null;
         var newCatch = newCatchDialogue.Observe(text, stage);
-        var toolText = textRecognizer!.Recognize(frame, ToolLabelRegion);
-        var tool = Regex.IsMatch(toolText, @"\bTab\b",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var tool = DetectTool(frame);
         var redLine = false;
         if (!newCatch)
         {
@@ -103,6 +104,16 @@ public sealed class FishingVision : IDisposable
         }
         return new(fish, bobber, false, tool, redLine,
             NewCatch: newCatch, NewCatchCue: newCatchDialogue.MatchedCue);
+    }
+
+    public bool DetectTool(CapturedFrame frame)
+    {
+        if (textRecognizer is null)
+            return false;
+
+        var toolText = textRecognizer.Recognize(frame, ToolLabelRegion);
+        return Regex.IsMatch(toolText, @"\bTab\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
     public static bool DetectStamina(CapturedFrame frame, StaminaVisionOptions settings)
@@ -193,7 +204,9 @@ public sealed class FishingVision : IDisposable
             ReelVisionOptions.MinimumRedLineHue, highHueStart - 1);
         Cv2.InRange(hsv, new Scalar(highHueStart, 60, 100),
             new Scalar(ReelVisionOptions.MaximumRedLineHue, 255, 255), high);
-        Cv2.InRange(hsv, new Scalar(ReelVisionOptions.MinimumRedLineHue, 190, 150),
+        // 低段覆盖橙红鱼线（实测 H 4–12、S 115–160、V 255）。饱和度门槛 190 只能命中洋红段，
+        // 放到 100 才能吃进橙红；亮度提到 195 是为了把橙色天空和水面（V 200–240）挡在外面。
+        Cv2.InRange(hsv, new Scalar(ReelVisionOptions.MinimumRedLineHue, 100, 195),
             new Scalar(lowHueEnd, 255, 255), low);
         Cv2.BitwiseOr(high, low, high);
         if (Cv2.CountNonZero(high) == 0)
@@ -204,7 +217,20 @@ public sealed class FishingVision : IDisposable
         var lines = Cv2.HoughLinesP(dilated, 1, Math.PI / 180, 40, 200, 25);
         if (lines.Length == 0)
             return false;
-        var line = lines.MaxBy(segment => (segment.P2 - segment.P1).DotProduct(segment.P2 - segment.P1));
+        // 鱼线必有斜率，先剔掉水平线与近竖直线再取最长，避免选到水面边界或窗口边框。
+        var slanted = lines.Where(segment =>
+        {
+            var span = Math.Abs(segment.P2.X - segment.P1.X);
+            if (span == 0)
+                return false;
+            var rise = Math.Abs(segment.P2.Y - segment.P1.Y);
+            var slope = rise / (double)span;
+            return slope >= ReelVisionOptions.MinimumRedLineSlope &&
+                slope <= ReelVisionOptions.MaximumRedLineSlope;
+        }).ToArray();
+        if (slanted.Length == 0)
+            return false;
+        var line = slanted.MaxBy(segment => (segment.P2 - segment.P1).DotProduct(segment.P2 - segment.P1));
         var dx = line.P2.X - line.P1.X;
         var dy = line.P2.Y - line.P1.Y;
         var length = Math.Sqrt(dx * dx + dy * dy);

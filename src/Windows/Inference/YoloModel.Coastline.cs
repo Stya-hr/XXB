@@ -39,6 +39,7 @@ public sealed partial class YoloModel
         float At(int row, int column) => transposed ? boxes[0, column, row] : boxes[0, row, column];
 
         var candidates = new List<CoastBox>();
+        var autoReverseSignal = false;
         var count = boxes.Dimensions[transposed ? 2 : 1];
         for (var row = 0; row < count; row++)
         {
@@ -51,8 +52,10 @@ public sealed partial class YoloModel
                         label = candidate;
                         score = At(row, 4 + candidate);
                     }
-            if (!float.IsFinite(score) || score < options.Confidence / 100f ||
-                label != seaId && label != beachId && label != dockId)
+            if (!float.IsFinite(score) || score < options.Confidence / 100f)
+                continue;
+            var isAutoReverseMarker = options.Direction == CoastlineDirection.Auto && label == 3;
+            if (!isAutoReverseMarker && label != seaId && label != beachId && label != dockId)
                 continue;
             var x = At(row, 0);
             var y = At(row, 1);
@@ -74,7 +77,12 @@ public sealed partial class YoloModel
             var box = new CoastBox(row, label, score, Math.Clamp(left, 0, width), Math.Clamp(top, 0, height),
                 Math.Clamp(right, 0, width), Math.Clamp(bottom, 0, height));
             if (box.Area > 0)
-                candidates.Add(box);
+            {
+                if (isAutoReverseMarker)
+                    autoReverseSignal = true;
+                else
+                    candidates.Add(box);
+            }
         }
 
         const int gridWidth = 480, gridHeight = 270;
@@ -118,9 +126,12 @@ public sealed partial class YoloModel
             preview.Mask = new(masks, gridWidth, 0, 0, 4, Coastline: true);
         var observation = CoastlineObservation.FromMasks(masks, gridWidth, gridHeight, feetX, feetY,
             options.AllowSeaOnlyNavigation);
-        return motion is null ? observation : observation with
+        return observation with
         {
-            Motion = motion.Observe(frame, masks, gridWidth, gridHeight, feetX, feetY, now, previous, observation)
+            AutoReverseSignal = autoReverseSignal,
+            Motion = motion is null
+                ? observation.Motion
+                : motion.Observe(frame, masks, gridWidth, gridHeight, feetX, feetY, now, previous, observation)
         };
     }
 

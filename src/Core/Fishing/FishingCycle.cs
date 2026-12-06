@@ -4,7 +4,7 @@ public enum FishingStage { Search, Align, Cast, Drag, Bite, Reel }
 public enum FishingTransitionReason
 {
     FishLocated, FishLost, CastDisabled, CastAligned, FloatLocated, FloatTimeout, FloatLost,
-    DragUnverified, DragAligned, DragLimit, BiteDetected, BiteTimeout, NewCatch, ToolVisible, ReelTimeout
+    DragUnverified, DragAligned, DragLimit, DragFishLost, BiteDetected, BiteTimeout, NewCatch, ToolVisible, ReelTimeout
 }
 
 public readonly record struct FishingTransition(FishingTransitionReason Reason, TimeSpan StageElapsed, string? Evidence = null);
@@ -32,6 +32,14 @@ public sealed class FishingCycle(FishingOptions? settings = null)
     public FishingStage Stage { get; private set; }
     public FishingTransition? LastTransition { get; private set; }
     public bool IsDragArrivalPending => Stage == FishingStage.Drag && readySince.HasValue;
+    /// <summary>Align 阶段是否已完成首次居中（只读，供日志诊断）。</summary>
+    public bool IsCentered => centerAligned;
+    /// <summary>Align 阶段到位停留的起算点，未到位时为 null（只读，供日志诊断）。</summary>
+    public TimeSpan? AlignmentReadySince => readySince;
+    /// <summary>Search 阶段 1 秒滑动窗口内的采样帧数（只读，供日志诊断）。</summary>
+    public int SearchWindowSamples => detections.Count;
+    /// <summary>Search 阶段 1 秒滑动窗口内检出目标的帧数（只读，供日志诊断）。</summary>
+    public int SearchWindowHits => detections.Count(sample => sample.Seen);
 
     public bool IsAtDragArrival(FishingPoint target, FishingPoint? bobber)
     {
@@ -39,6 +47,19 @@ public sealed class FishingCycle(FishingOptions? settings = null)
             return false;
         var (dx, dy) = DragOffset(target, current);
         return Math.Sqrt(dx * dx + dy * dy) < cast.Arrival;
+    }
+
+    public bool IsReadyToCast(FishingPoint? fish, TimeSpan now)
+    {
+        if (Stage != FishingStage.Align || !options.Cast || !centerAligned || fish is not { } target)
+            return false;
+
+        var position = target.X / 19.2;
+        if (!(position >= options.LeftStart && position <= options.LeftEnd ||
+              position >= options.RightStart && position <= options.RightEnd))
+            return false;
+
+        return now - (readySince ?? now) >= TimeSpan.FromSeconds(options.RangeDwell);
     }
 
     private static (double X, double Y) DragOffset(FishingPoint target, FishingPoint bobber) =>
@@ -127,11 +148,17 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                 if (frame.Fish is not { } target || frame.Float is not { } bobber)
                 {
                     readySince = null;
-                    var fishLost = frame.Fish is null && LostFor(ref fishLostSince, now, LostGraceMilliseconds);
-                    if (fishLost ||
-                        frame.Float is null && LostFor(ref floatLostSince, now, LostGraceMilliseconds))
+                    if (frame.Fish is null && LostFor(ref fishLostSince, now, LostGraceMilliseconds))
                     {
-                        Enter(FishingStage.Search, now, fishLost ? FishingTransitionReason.FishLost : FishingTransitionReason.FloatLost);
+                        // 目标丢失不再退回找鱼：水漂已入水就地等待咬钩，否则才放弃本次抛竿
+                        var waitForBite = options.Reel && frame.Float.HasValue;
+                        Enter(waitForBite ? FishingStage.Bite : FishingStage.Search, now,
+                            waitForBite ? FishingTransitionReason.DragFishLost : FishingTransitionReason.FishLost);
+                        return [new(ActionKind.ReleaseLeft)];
+                    }
+                    if (frame.Float is null && LostFor(ref floatLostSince, now, LostGraceMilliseconds))
+                    {
+                        Enter(FishingStage.Search, now, FishingTransitionReason.FloatLost);
                         return [new(ActionKind.ReleaseLeft)];
                     }
                     return [];

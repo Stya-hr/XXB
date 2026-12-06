@@ -32,29 +32,45 @@ internal sealed class YoloModelCatalog(string assetsDirectory)
 
     public static string? Resolve(YoloModelKind kind, string? configured, IReadOnlyList<string> installed)
     {
-        if (string.IsNullOrEmpty(configured))
+        if (installed.Count == 0)
+            return null;
+
+        var name = string.IsNullOrEmpty(configured) ? null : Path.GetFileName(configured);
+        if (name is not null)
         {
-            var (preferred, previous) = kind switch
-            {
-                YoloModelKind.Fish => (FishDefault, "best.onnx"),
-                YoloModelKind.WhiteLine => (WhiteLineDefault, "baixain.onnx"),
-                YoloModelKind.Coastline => (CoastlineDefault, "haiyang.onnx"),
-                _ => throw new ArgumentOutOfRangeException(nameof(kind))
-            };
-            return Find(installed, preferred) ?? Find(installed, previous);
+            if (Find(installed, name) is { } exact)
+                return exact;
+            if (Replacement(kind, name) is { } replacement && Find(installed, replacement) is { } renamed)
+                return renamed;
         }
-        var name = Path.GetFileName(configured);
-        return Find(installed, name) ?? Find(installed, Replacement(kind, name));
+
+        // 没有配置或配置的文件已不存在时，统一使用目录中排序最靠前的模型。
+        return First(installed);
     }
 
     public string Migrate(YoloModelKind kind, string? configured)
     {
-        if (configured is null)
-            return "";
+        if (string.IsNullOrEmpty(configured))
+            return configured ?? "";
+
         var name = Path.GetFileName(configured);
-        return name != configured || Replacement(kind, name) is not null
-            ? Resolve(kind, configured, List(kind)) ?? configured
-            : configured;
+        var installed = List(kind);
+        if (installed.Length == 0)
+            return name;
+        if (Find(installed, name) is { } exact)
+            return exact;
+        return Resolve(kind, name, installed) ?? name;
+    }
+
+    private static string First(IReadOnlyList<string> installed)
+    {
+        var first = installed[0];
+        for (var index = 1; index < installed.Count; index++)
+        {
+            if (string.Compare(installed[index], first, StringComparison.OrdinalIgnoreCase) < 0)
+                first = installed[index];
+        }
+        return first;
     }
 
     public string RequirePath(YoloModelKind kind, string? configured)

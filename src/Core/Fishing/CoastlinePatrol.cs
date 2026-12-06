@@ -1,11 +1,15 @@
 namespace XXB.Core.Fishing;
 
 public enum PatrolMethod { WhiteLine, Coastline }
+public enum CoastlineDirection { Left = 0, Right = 1, Auto = 2 }
 
 public sealed record CoastlineOptions(string Model = "", int Confidence = 35, int MaskThreshold = 50,
     int TargetX = 50, int ShoreGap = 120, double DockBack = 1.5, double DockRight = 3, double DockForward = 3,
     double DockCooldown = 3, int DockConfirm = 3, int TurnSpeed = 1000, int MinimumTurnSpeed = 1500,
-    bool AllowSeaOnlyNavigation = false);
+    bool AllowSeaOnlyNavigation = false)
+{
+    public CoastlineDirection Direction { get; init; } = CoastlineDirection.Right;
+}
 
 public readonly record struct CoastlineObservation(double? Heading, double? Gap, bool DockInLane,
     bool Footing, bool RightClear, bool BackClear, bool ForwardClear,
@@ -13,6 +17,11 @@ public readonly record struct CoastlineObservation(double? Heading, double? Gap,
 {
     public bool SeaOnlyFallback { get; init; }
     public (double Slope, double X, double Y)? SeaEdge { get; init; }
+    public bool LeftDockInLane { get; init; }
+    public bool LeftClear { get; init; }
+    public bool BackLeftClear { get; init; }
+    public bool ForwardLeftClear { get; init; }
+    public bool AutoReverseSignal { get; init; }
 
     public static CoastlineObservation FromMasks(byte[] mask, int width, int height, int feetX, int feetY,
         bool allowSeaOnlyNavigation = false)
@@ -111,25 +120,38 @@ public readonly record struct CoastlineObservation(double? Heading, double? Gap,
             : Coverage(footLeft, feetY, feetX - width * .015, footBottom, beach) >= .55 ||
                 Coverage(feetX + width * .015, feetY, footRight, footBottom, beach) >= .55) &&
             Coverage(footLeft, feetY, footRight, footBottom, dock) < .01;
-        var dockInLane = Coverage(feetX + width * 28 / 1920d, feetY - height * 100 / 1080d,
-            feetX + width * 300 / 1920d, feetY + height * 100 / 1080d, dock) >= .4;
+        var dockInLane = HasDockInLane(1);
         return new(heading, gap, dockInLane, footing,
-            Traverse(0),
+            Traverse(0, 1),
             Walkable(footLeft, feetY + height * .025, footRight, feetY + height * .09),
             Walkable(footLeft, feetY - height * .12, footRight, feetY - height * .04),
-            Traverse(height * .07),
-            Traverse(-height * .08))
+            Traverse(height * .07, 1),
+            Traverse(-height * .08, 1))
         {
             SeaOnlyFallback = seaOnlyFallback,
-            SeaEdge = seaOnlyFallback ? shoreFit : null
+            SeaEdge = seaOnlyFallback ? shoreFit : null,
+            LeftDockInLane = HasDockInLane(-1),
+            LeftClear = Traverse(0, -1),
+            BackLeftClear = Traverse(height * .07, -1),
+            ForwardLeftClear = Traverse(-height * .08, -1)
         };
 
-        bool Traverse(double vertical)
+        bool HasDockInLane(int side)
         {
-            var left = feetX + (int)(width * .035);
-            var right = feetX + (int)(width * .12);
+            var firstX = feetX + side * width * 28 / 1920d;
+            var lastX = feetX + side * width * 300 / 1920d;
+            return Coverage(Math.Min(firstX, lastX), feetY - height * 100 / 1080d,
+                Math.Max(firstX, lastX), feetY + height * 100 / 1080d, dock) >= .4;
+        }
+
+        bool Traverse(double vertical, int side)
+        {
+            var near = feetX + side * (int)(width * .035);
+            var far = feetX + side * (int)(width * .12);
+            var left = Math.Min(near, far);
+            var right = Math.Max(near, far);
             var radius = Math.Max(2, height * .025);
-            var distance = Math.Max(1, right - feetX);
+            var distance = far - feetX;
             if (left < 0 || right > width || right - left < 3)
                 return false;
             // Check every third of the swept path, including the space between the endpoints.
@@ -243,28 +265,76 @@ public readonly record struct CoastlineObservation(double? Heading, double? Gap,
 }
 
 public readonly record struct CoastlineDecision(MovementKeys Keys, int Turn, string Phase, bool Stop = false,
-    int HoldMilliseconds = 500);
+    int HoldMilliseconds = 500)
+{
+    public bool DirectionChanged { get; init; }
+}
 public enum CoastlineMotionState { Unknown, Moving, Stuck }
 
 public sealed class CoastlinePatrol(CoastlineOptions options)
 {
+    private static readonly TimeSpan AutoReverseWindow = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan AutoReverseCooldown = TimeSpan.FromSeconds(5);
+    private readonly Queue<(TimeSpan Time, bool Hit)> autoReverseSamples = [];
     private TimeSpan? dockSince;
     private TimeSpan? unresolvedSince;
     private TimeSpan? previousUpdate;
     private TimeSpan? recoveryUntil;
+    private TimeSpan autoReverseCooldownUntil;
     private string? unresolvedPhase;
+    private CoastlineDirection activeDirection = options.Direction == CoastlineDirection.Auto
+        ? CoastlineDirection.Left
+        : options.Direction;
     private int dockHits;
     private int ready;
     private int recoveries;
     private int turnDirection = -1;
     private bool steering;
+    private bool autoReverseLatched;
+    private bool pendingAutoReverse;
     private double? heading;
+
+    // Pause navigation without discarding direction, signal history, or cooldown.
+    public void ResetNavigation()
+    {
+        dockSince = null;
+        unresolvedSince = null;
+        previousUpdate = null;
+        recoveryUntil = null;
+        unresolvedPhase = null;
+        dockHits = ready = recoveries = 0;
+        turnDirection = -1;
+        steering = false;
+        heading = null;
+    }
 
     public CoastlineDecision Update(CoastlineObservation sample, TimeSpan now, bool safeMode)
     {
         var interval = previousUpdate is { } previousTime ? (now - previousTime).TotalSeconds : .05;
         previousUpdate = now;
+        var autoReverseTriggered = options.Direction == CoastlineDirection.Auto &&
+            ObserveAutoReverseSignal(sample.AutoReverseSignal, now);
+        if (autoReverseTriggered && now >= autoReverseCooldownUntil)
+        {
+            if (dockSince is not null)
+                pendingAutoReverse = true;
+            else
+                return ReverseDirection(now);
+        }
+        if (pendingAutoReverse && dockSince is null && now >= autoReverseCooldownUntil)
+        {
+            pendingAutoReverse = false;
+            return ReverseDirection(now);
+        }
+
         var stuck = !safeMode && sample.Motion == CoastlineMotionState.Stuck;
+        var direction = activeDirection == CoastlineDirection.Left ? -1 : 1;
+        var sideKey = direction < 0 ? MovementKeys.Left : MovementKeys.Right;
+        var sideLabel = direction < 0 ? "左移" : "右移";
+        var dockInLane = direction < 0 ? sample.LeftDockInLane : sample.DockInLane;
+        var sideClear = direction < 0 ? sample.LeftClear : sample.RightClear;
+        var backSideClear = direction < 0 ? sample.BackLeftClear : sample.BackRightClear;
+        var forwardSideClear = direction < 0 ? sample.ForwardLeftClear : sample.ForwardRightClear;
         if (dockSince is { } start)
         {
             if (stuck)
@@ -273,13 +343,18 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             if (elapsed < options.DockBack)
                 return new(MovementKeys.Back, 0, "绕行码头：后退");
             if (elapsed < options.DockBack + options.DockRight)
-                return new(MovementKeys.Right, 0, "绕行码头：右移");
+                return new(sideKey, 0, $"绕行码头：{sideLabel}");
             if (elapsed < options.DockBack + options.DockRight + options.DockForward)
                 return new(MovementKeys.Forward, 0, "绕行码头：前进");
             if (elapsed < options.DockBack + options.DockRight + options.DockForward + options.DockCooldown)
                 return new(MovementKeys.None, 0, "绕行码头：等待");
             dockSince = null;
             dockHits = ready = 0;
+            if (pendingAutoReverse)
+            {
+                pendingAutoReverse = false;
+                return ReverseDirection(now);
+            }
         }
         if (recoveryUntil is { } until)
         {
@@ -294,7 +369,7 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         }
         if (sample.Motion == CoastlineMotionState.Moving)
             recoveries = 0;
-        if (sample.DockInLane)
+        if (dockInLane)
         {
             if (++dockHits >= options.DockConfirm)
             {
@@ -302,7 +377,7 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
                 unresolvedSince = null;
                 return new(MovementKeys.Back, 0, "绕行码头：后退");
             }
-            return new(MovementKeys.None, 0, "确认右前方码头");
+            return new(MovementKeys.None, 0, direction < 0 ? "确认左前方码头" : "确认右前方码头");
         }
         dockHits = 0;
         if (sample.Heading is not { } observed)
@@ -313,7 +388,11 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             return Wait("寻找海岸", Turn(.30), 4);
         }
 
-        var target = options.TargetX / 100d;
+        // TargetX 是“向右巡线”时的目标值。向左巡线时海岸线斜率符号相反，
+        // 取补数（43 ↔ 57）才能让两个方向的贴海角度对称，否则一边贴海、一边爬岸。
+        var target = (activeDirection == CoastlineDirection.Left
+            ? 100 - options.TargetX
+            : options.TargetX) / 100d;
         if (heading is { } previous && (previous - target) * (observed - target) < 0)
             heading = target;
         else
@@ -349,11 +428,11 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         };
         var move = distanceCorrection switch
         {
-            MovementKeys.Back when sample.BackRightClear => MovementKeys.Back | MovementKeys.Right,
-            MovementKeys.Forward when sample.ForwardRightClear => MovementKeys.Forward | MovementKeys.Right,
-            _ when sample.RightClear => MovementKeys.Right,
-            _ when sample.BackRightClear => MovementKeys.Back | MovementKeys.Right,
-            _ when sample.ForwardRightClear && distanceCorrection != MovementKeys.Back => MovementKeys.Forward | MovementKeys.Right,
+            MovementKeys.Back when backSideClear => MovementKeys.Back | sideKey,
+            MovementKeys.Forward when forwardSideClear => MovementKeys.Forward | sideKey,
+            _ when sideClear => sideKey,
+            _ when backSideClear => MovementKeys.Back | sideKey,
+            _ when forwardSideClear && distanceCorrection != MovementKeys.Back => MovementKeys.Forward | sideKey,
             MovementKeys.Back when sample.BackClear => MovementKeys.Back,
             MovementKeys.Forward when sample.ForwardClear => MovementKeys.Forward,
             _ => MovementKeys.None
@@ -379,5 +458,42 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
                 ? new(MovementKeys.None, 0, phase, Stop: true)
                 : new(MovementKeys.None, angle, phase);
         }
+    }
+
+    private bool ObserveAutoReverseSignal(bool hit, TimeSpan now)
+    {
+        autoReverseSamples.Enqueue((now, hit));
+        while (autoReverseSamples.TryPeek(out var oldest) && now - oldest.Time > AutoReverseWindow)
+            autoReverseSamples.Dequeue();
+
+        var observations = autoReverseSamples.Count;
+        var hits = autoReverseSamples.Count(sample => sample.Hit);
+        var triggered = observations >= 5 && hits >= 3 && hits * 2 > observations;
+        if (!triggered)
+            autoReverseLatched = false;
+        if (triggered && !autoReverseLatched)
+        {
+            autoReverseLatched = true;
+            return true;
+        }
+        return false;
+    }
+
+    private CoastlineDecision ReverseDirection(TimeSpan now)
+    {
+        activeDirection = activeDirection == CoastlineDirection.Left
+            ? CoastlineDirection.Right
+            : CoastlineDirection.Left;
+        autoReverseCooldownUntil = now + AutoReverseCooldown;
+        heading = null;
+        ready = dockHits = 0;
+        steering = false;
+        unresolvedSince = null;
+        unresolvedPhase = null;
+        var label = activeDirection == CoastlineDirection.Left ? "向左" : "向右";
+        return new(MovementKeys.None, 0, $"海岸巡路自动换向：{label}，重新确认海岸")
+        {
+            DirectionChanged = true
+        };
     }
 }

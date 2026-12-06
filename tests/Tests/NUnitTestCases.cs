@@ -42,6 +42,7 @@ internal enum NUnitTestCase
     SwitchInteraction,
     TabTransitions,
     FishingImageSearch,
+    FishingTabOcr,
     FishingNewCatchOcr,
     RecordedFrames,
     NvidiaGpuCompatibility
@@ -165,6 +166,9 @@ internal static partial class Program
                 break;
             case NUnitTestCase.FishingImageSearch:
                 TestFishingImageSearch();
+                break;
+            case NUnitTestCase.FishingTabOcr:
+                TestFishingTabOcrWithoutReel();
                 break;
             case NUnitTestCase.FishingNewCatchOcr:
                 TestFishingNewCatchOcr(Path.Combine(AppContext.BaseDirectory, "assets"));
@@ -358,6 +362,10 @@ public sealed class NUnitTestCases
     [Test]
     [Category("Vision")]
     public void FishingImageSearch_matches_templates_and_ocr_regions() => Run(NUnitTestCase.FishingImageSearch);
+
+    [Test]
+    [Category("VisionIntegration")]
+    public void FishingTabOcr_works_without_reel_enabled() => Run(NUnitTestCase.FishingTabOcr);
 
     [Test]
     [Category("VisionIntegration")]

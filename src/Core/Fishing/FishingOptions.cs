@@ -64,6 +64,10 @@ public sealed record ReelVisionOptions(int BiteThreshold = 80, int LineSegments 
     public const int MaximumRedLineHue = 179;
     public const int DefaultRedLineHueHighStart = 150;
     public const int DefaultRedLineHueLowEnd = 8;
+    // 鱼线必然是斜的：实测真线 |dy/dx| 落在 0.30–0.53，水面/沙滩横向边界 0.00–0.02，
+    // 竖向边框线 dx≈0。取 0.15–1.5 既能滤掉横竖干扰，又给弧顶段留出余量。
+    public const double MinimumRedLineSlope = 0.15;
+    public const double MaximumRedLineSlope = 1.5;
 
     public int RedLineThicknessThreshold { get; init; } = 8;
     public int RedLineClickCount { get; init; } = 1;

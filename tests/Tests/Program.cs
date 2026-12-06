@@ -221,6 +221,37 @@ internal static partial class Program
         var fishingLog = new WorkingSession.FishingRunLog();
         Check(fishingLog.Summary("正常结束") == "正常结束",
             "fishing run summaries omit total runtime");
+        var tabStopLog = new WorkingSession.FishingRunLog();
+        tabStopLog.SetStopReason("找鱼前 Tab 检查失败");
+        Check(tabStopLog.HasStopReason &&
+            tabStopLog.Summary("用户停止") == "找鱼前 Tab 检查失败",
+            "automatic Tab-gate stops replace the generic user-stop summary");
+
+        var tabGate = new FishingTabGate();
+        Check(tabGate.Observe(false, TimeSpan.Zero) == FishingTabGateResult.Waiting &&
+            tabGate.Observe(false, TimeSpan.FromMilliseconds(999)) == FishingTabGateResult.Waiting,
+            "the Tab gate waits for one continuous second before clicking");
+        Check(tabGate.Observe(true, TimeSpan.FromSeconds(1)) == FishingTabGateResult.Passed,
+            "a visible Tab clears the continuous-missing timer");
+        tabGate.Reset();
+        Check(tabGate.Observe(false, TimeSpan.Zero) == FishingTabGateResult.Waiting &&
+            tabGate.Observe(false, TimeSpan.FromSeconds(1)) == FishingTabGateResult.ClickLeft,
+            "the Tab gate requests one click after one second without Tab");
+        tabGate.MarkClickPerformed(TimeSpan.FromSeconds(1));
+        Check(!tabGate.NeedsObservation(TimeSpan.FromMilliseconds(2999)) &&
+            tabGate.Observe(true, TimeSpan.FromMilliseconds(2999)) == FishingTabGateResult.Waiting,
+            "the Tab gate waits two seconds after clicking before checking again");
+        Check(tabGate.NeedsObservation(TimeSpan.FromSeconds(3)) &&
+            tabGate.Observe(true, TimeSpan.FromSeconds(3)) == FishingTabGateResult.Passed,
+            "the Tab gate resumes when Tab is present after the post-click wait");
+        tabGate.Reset();
+        tabGate.Observe(false, TimeSpan.Zero);
+        Check(tabGate.Observe(false, TimeSpan.FromSeconds(1)) == FishingTabGateResult.ClickLeft,
+            "the Tab gate begins its stop deadline after the click");
+        tabGate.MarkClickPerformed(TimeSpan.FromSeconds(1));
+        Check(tabGate.Observe(false, TimeSpan.FromSeconds(3)) == FishingTabGateResult.TimedOut,
+            "the Tab gate times out when Tab remains absent two seconds after clicking");
+
         Check(!fishingLog.ObserveRedLine(FishingStage.Reel, false),
             "red-line absence does not produce a log event");
         Check(fishingLog.ObserveRedLine(FishingStage.Reel, true) &&
@@ -318,21 +349,44 @@ internal static partial class Program
         At(4.3, frame with { NewCatch = true });
         Check(cycle.LastTransition is null, "the same catch signal in search does not create another catch event");
 
-        foreach (var missing in new[] { frame with { Fish = null }, frame with { Float = null } })
+        foreach (var lostBobber in new[] { false, true })
         {
             cycle = new FishingCycle(options with { RangeDwell = 0 });
             for (var index = 0; index <= 5; index++)
                 At(index / 10d, frame with { Fish = new(960, 400, 0) });
             At(.6, frame);
             At(1.2, frame);
+            var missing = lostBobber ? frame with { Float = null } : frame with { Fish = null };
             Check(cycle.Stage == FishingStage.Drag && At(2, missing).Length == 0 && At(2.999, missing).Length == 0,
                 "both targets keep a one-second grace period regardless of legacy settings");
-            Check(At(3, missing).Single().Kind == ActionKind.ReleaseLeft && cycle.Stage == FishingStage.Search,
-                "the fixed grace period expires after one second");
+            var expectedStage = lostBobber ? FishingStage.Search : FishingStage.Bite;
+            Check(At(3, missing).Single().Kind == ActionKind.ReleaseLeft && cycle.Stage == expectedStage,
+                lostBobber
+                    ? "a lost bobber keeps the original rollback action"
+                    : "a lost target releases the drag and waits for the bite without searching");
             Check(cycle.LastTransition?.Reason ==
-                (missing.Fish is null ? FishingTransitionReason.FishLost : FishingTransitionReason.FloatLost),
+                (lostBobber ? FishingTransitionReason.FloatLost : FishingTransitionReason.DragFishLost),
                 "distinguish loss of the target from loss of the bobber");
+            if (!lostBobber)
+            {
+                At(3.1, missing with { Bite = true });
+                Check(cycle.Stage == FishingStage.Reel &&
+                    cycle.LastTransition?.Reason == FishingTransitionReason.BiteDetected,
+                    "the bite after a lost target still starts reeling");
+            }
         }
+
+        cycle = new FishingCycle(options with { RangeDwell = 0 });
+        for (var index = 0; index <= 5; index++)
+            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+        At(.6, frame);
+        At(1.2, frame);
+        var bothMissing = frame with { Fish = null, Float = null };
+        At(2, bothMissing);
+        Check(At(3, bothMissing).Single().Kind == ActionKind.ReleaseLeft &&
+            cycle.Stage == FishingStage.Search &&
+            cycle.LastTransition?.Reason == FishingTransitionReason.FishLost,
+            "a lost bobber without a target still rolls back to searching");
 
         cycle = new FishingCycle(options with { RangeDwell = 0 });
         for (var index = 0; index <= 5; index++)
@@ -611,8 +665,18 @@ internal static partial class Program
             Array.Fill(mask, y < 140 ? (byte)1 : (byte)2, y * width, width);
         var options = new CoastlineOptions();
         var sample = CoastlineObservation.FromMasks(mask, width, height, 240, 170);
-        Check(sample is { Heading: .5, Gap: > 115 and < 125, Footing: true, RightClear: true, DockInLane: false },
-            "coastline geometry and walkable beach");
+        Check(sample is
+            {
+                Heading: .5, Gap: > 115 and < 125, Footing: true, RightClear: true, LeftClear: true,
+                BackLeftClear: true, ForwardLeftClear: true, DockInLane: false
+            },
+            "coastline geometry and walkable beach on both sides");
+        var dockLeftMask = (byte[])mask.Clone();
+        for (var y = 145; y < 195; y++)
+            Array.Fill(dockLeftMask, (byte)4, y * width + 165, 68);
+        var dockLeftGeometry = CoastlineObservation.FromMasks(dockLeftMask, width, height, 240, 170);
+        Check(dockLeftGeometry is { LeftDockInLane: true, DockInLane: false },
+            "detect a dock in the left patrol lane");
         var seaOnlyMask = new byte[width * height];
         for (var y = 0; y < 140; y++)
             Array.Fill(seaOnlyMask, (byte)1, y * width, width);
@@ -620,8 +684,20 @@ internal static partial class Program
         Check(seaOnlyDisabled is { Heading: > .49 and < .51, Gap: null, Footing: false, RightClear: false },
             "sea-only navigation stays disabled by default");
         var seaOnly = CoastlineObservation.FromMasks(seaOnlyMask, width, height, 240, 170, allowSeaOnlyNavigation: true);
-        Check(seaOnly is { SeaOnlyFallback: true, Heading: .5, Gap: > 115 and < 125, Footing: true, RightClear: true },
+        Check(seaOnly is
+            {
+                SeaOnlyFallback: true, Heading: .5, Gap: > 115 and < 125, Footing: true,
+                RightClear: true, LeftClear: true
+            },
             "fit shoreline and land-side path from sea-only mask");
+        var waterBlocksLeftMask = (byte[])seaOnlyMask.Clone();
+        for (var y = 150; y < 190; y++)
+            Array.Fill(waterBlocksLeftMask, (byte)1, y * width + 185, 14);
+        var waterBlocksLeft = CoastlineObservation.FromMasks(waterBlocksLeftMask, width, height, 240, 170,
+            allowSeaOnlyNavigation: true);
+        Check(waterBlocksLeft is { RightClear: true, LeftClear: false },
+            $"reject a water-covered left route while retaining the clear right route " +
+            $"(right={waterBlocksLeft.RightClear}, left={waterBlocksLeft.LeftClear}, heading={waterBlocksLeft.Heading}, fallback={waterBlocksLeft.SeaOnlyFallback})");
         var seaBlocksFeet = new byte[width * height];
         for (var y = 0; y < 180; y++)
             Array.Fill(seaBlocksFeet, (byte)1, y * width, width);
@@ -636,12 +712,14 @@ internal static partial class Program
             "reject sea-only masks without a supported landward edge");
         var oldCoastlineOptions = System.Text.Json.JsonSerializer.Deserialize<CoastlineOptions>("{}");
         Check(!new CoastlineOptions().AllowSeaOnlyNavigation &&
-            oldCoastlineOptions is { AllowSeaOnlyNavigation: false },
-            "default and older coastline settings keep sea-only navigation disabled");
+            new CoastlineOptions().Direction == CoastlineDirection.Right &&
+            oldCoastlineOptions is { AllowSeaOnlyNavigation: false, Direction: CoastlineDirection.Right },
+            "default and older coastline settings keep sea-only navigation disabled and patrol right");
         Check(System.Text.Json.JsonSerializer.Deserialize<CoastlineOptions>(
-                System.Text.Json.JsonSerializer.Serialize(new CoastlineOptions(AllowSeaOnlyNavigation: true)))
-                ?.AllowSeaOnlyNavigation == true,
-            "persist sea-only navigation option");
+                System.Text.Json.JsonSerializer.Serialize(new CoastlineOptions(AllowSeaOnlyNavigation: true)
+                    { Direction = CoastlineDirection.Left })) is
+            { AllowSeaOnlyNavigation: true, Direction: CoastlineDirection.Left },
+            "persist sea-only navigation and the selected left patrol direction");
 
         var patrol = new CoastlinePatrol(options);
         Check(patrol.Update(sample, TimeSpan.Zero, false).Keys == MovementKeys.None, "confirm shore before moving");
@@ -649,6 +727,26 @@ internal static partial class Program
         Check(patrol.Update(sample, TimeSpan.FromSeconds(.2), false).Keys == MovementKeys.Right, "follow confirmed shore");
         Check(patrol.Update(sample with { Gap = 70 }, TimeSpan.FromSeconds(.3), false).Keys ==
             (MovementKeys.Back | MovementKeys.Right), "follow a clear diagonal while increasing distance");
+        var leftPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Left });
+        leftPatrol.Update(sample, TimeSpan.Zero, false);
+        leftPatrol.Update(sample, TimeSpan.FromSeconds(.1), false);
+        Check(leftPatrol.Update(sample, TimeSpan.FromSeconds(.2), false).Keys == MovementKeys.Left &&
+            leftPatrol.Update(sample with { Gap = 70 }, TimeSpan.FromSeconds(.3), false).Keys ==
+            (MovementKeys.Back | MovementKeys.Left), "follow a clear left route and its diagonal");
+        var blockedLeft = sample with
+        {
+            LeftClear = false,
+            BackLeftClear = false,
+            ForwardLeftClear = false,
+            BackClear = false,
+            ForwardClear = false
+        };
+        leftPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Left });
+        leftPatrol.Update(blockedLeft, TimeSpan.Zero, false);
+        leftPatrol.Update(blockedLeft, TimeSpan.FromSeconds(.1), false);
+        Check(leftPatrol.Update(blockedLeft, TimeSpan.FromSeconds(.2), false) is
+            { Keys: MovementKeys.None, Phase: "等待可走线路" },
+            "do not substitute the right-side route when the selected left route is blocked");
         var stuck = sample with { Motion = CoastlineMotionState.Stuck };
         Check(patrol.Update(stuck, TimeSpan.FromSeconds(.4), false) is { Keys: MovementKeys.Back, Stop: false } &&
             patrol.Update(sample, TimeSpan.FromSeconds(.8), false) is { Keys: MovementKeys.None, Stop: false }, "back up and reconfirm shore");
@@ -665,6 +763,15 @@ internal static partial class Program
             patrol.Update(dock, TimeSpan.FromSeconds(6), false).Keys == MovementKeys.Forward &&
             patrol.Update(dock, TimeSpan.FromSeconds(9), false).Keys == MovementKeys.None, "replay dock bypass and cooldown");
         Check(patrol.Update(stuck, TimeSpan.FromSeconds(9.1), false).Stop, "interrupt dock sequence when stuck");
+        var dockOnLeft = sample with { LeftDockInLane = true };
+        leftPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Left });
+        leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(1), false);
+        leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(1.1), false);
+        Check(leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(1.2), false).Keys == MovementKeys.Back &&
+            leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(3), false).Keys == MovementKeys.Left &&
+            leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(6), false).Keys == MovementKeys.Forward &&
+            leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(9), false).Keys == MovementKeys.None,
+            "replay dock bypass with the selected left side");
 
         var search = new CoastlinePatrol(options with { TurnSpeed = 1000, MinimumTurnSpeed = 400 });
         var lost = sample with { Heading = null };
@@ -675,6 +782,15 @@ internal static partial class Program
         seaPatrol.Update(seaOnly, TimeSpan.FromSeconds(.1), false);
         Check(seaPatrol.Update(seaOnly, TimeSpan.FromSeconds(.2), false).Keys == MovementKeys.Right,
             "navigate along a confirmed sea-only coastline");
+        seaPatrol = new CoastlinePatrol(options with
+        {
+            AllowSeaOnlyNavigation = true,
+            Direction = CoastlineDirection.Left
+        });
+        seaPatrol.Update(seaOnly, TimeSpan.Zero, false);
+        seaPatrol.Update(seaOnly, TimeSpan.FromSeconds(.1), false);
+        Check(seaPatrol.Update(seaOnly, TimeSpan.FromSeconds(.2), false).Keys == MovementKeys.Left,
+            "navigate left along a confirmed sea-only coastline");
         seaPatrol = new CoastlinePatrol(options with { AllowSeaOnlyNavigation = true });
         seaPatrol.Update(unsafeSeaOnly, TimeSpan.Zero, false);
         seaPatrol.Update(unsafeSeaOnly, TimeSpan.FromSeconds(.1), false);
@@ -1233,7 +1349,7 @@ internal static partial class Program
             window.UpdateLayout();
             var dock = FindVisual<ItemsControl>(Pane("Right"), list => AutomationProperties.GetAutomationId(list) == "FishingDockSequence")
                 ?? throw new Exception("Dock actions missing.");
-            Check(dock.Items.Cast<FishingField>().Select(field => field.AccessibleName).SequenceEqual(["S 后退", "D 右移", "W 前进"]) &&
+            Check(dock.Items.Cast<FishingField>().Select(field => field.AccessibleName).SequenceEqual(["S 后退", "A/D 侧移", "W 前进"]) &&
                 FindVisual<IntegerBox>(Pane("Right"), item => AutomationProperties.GetName(item) == "动作结束后等待") is not null,
                 "dock directions are presented in execution order with a separate final wait");
             tabs.SetCurrentValue(Selector.SelectedIndexProperty, 0);

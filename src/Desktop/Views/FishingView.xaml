@@ -24,9 +24,10 @@
         <Setter Property="Margin" Value="6,0,0,5" />
     </Style>
     <Style x:Key="FishingModelChoice" TargetType="ComboBox" BasedOn="{StaticResource FishingChoice}">
+        <Setter Property="ToolTip" Value="{x:Null}" />
         <Style.Triggers>
-            <Trigger Property="SelectedIndex" Value="-1">
-                <Setter Property="ToolTip" Value="请选择目录中可用的 YOLO 模型。" />
+            <Trigger Property="HasItems" Value="False">
+                <Setter Property="ToolTip" Value="目录中没有可用的 YOLO 模型。" />
             </Trigger>
         </Style.Triggers>
     </Style>
@@ -592,6 +593,14 @@
                                         </Style>
                                     </StackPanel.Style>
                                     <TextBlock Text="岸线判定" Style="{StaticResource FishingHeading}" />
+                                    <DockPanel>
+                                        <ComboBox x:Name="CoastlineDirectionChoice" DockPanel.Dock="Right"
+                                                  Style="{StaticResource FishingChoice}" ItemsSource="{Binding CoastlineDirections}"
+                                                  SelectedIndex="{Binding CoastlineDirectionIndex, Mode=TwoWay}"
+                                                  AutomationProperties.AutomationId="CoastlineDirection" />
+                                        <Label Content="巡路方向" Target="{Binding ElementName=CoastlineDirectionChoice}"
+                                               VerticalAlignment="Center" Padding="0" />
+                                    </DockPanel>
                                     <ItemsControl Style="{StaticResource FishingFieldList}" ItemsSource="{Binding CoastDetectionFields}" />
                                     <controls:ToggleSwitch Content="仅识别海水时寻路" Style="{StaticResource FishingSwitch}"
                                                            IsChecked="{Binding CoastlineSeaOnlyNavigation, Mode=TwoWay}"

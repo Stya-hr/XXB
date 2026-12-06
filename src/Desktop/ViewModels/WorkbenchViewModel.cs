@@ -171,7 +171,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             Field("海岸最小转向速度", 200, 8000, o => o.Coastline.MinimumTurnSpeed, (o, x) => o with { Coastline = o.Coastline with { MinimumTurnSpeed = x } }, "px/s"),
             Field("目标岸距", 40, 350, o => o.Coastline.ShoreGap, (o, x) => o with { Coastline = o.Coastline with { ShoreGap = x } }),
             CoastTime("后退", o => o.DockBack, (o, x) => o with { DockBack = x }, "S"),
-            CoastTime("右移", o => o.DockRight, (o, x) => o with { DockRight = x }, "D"),
+            CoastTime("侧移", o => o.DockRight, (o, x) => o with { DockRight = x }, "A/D"),
             CoastTime("前进", o => o.DockForward, (o, x) => o with { DockForward = x }, "W"),
             CoastTime("动作结束后等待", o => o.DockCooldown, (o, x) => o with { DockCooldown = x }),
             Field("触发确认帧数", 1, 60, o => o.Coastline.DockConfirm, (o, x) => o with { Coastline = o.Coastline with { DockConfirm = x } })
