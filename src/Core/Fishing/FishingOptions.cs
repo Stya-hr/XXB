@@ -60,11 +60,17 @@ public sealed record ReelVisionOptions(int BiteThreshold = 80, int LineSegments 
 {
     public const int MinimumRedLineClickTimingMilliseconds = 10;
     public const int MaximumRedLineClickTimingMilliseconds = 1000;
+    public const int MinimumRedLineHue = 0;
+    public const int MaximumRedLineHue = 179;
+    public const int DefaultRedLineHueHighStart = 150;
+    public const int DefaultRedLineHueLowEnd = 8;
 
     public int RedLineThicknessThreshold { get; init; } = 8;
     public int RedLineClickCount { get; init; } = 1;
     public int RedLineClickHoldMilliseconds { get; init; } = 50;
     public int RedLineClickIntervalMilliseconds { get; init; } = 60;
+    public int RedLineHueHighStart { get; init; } = DefaultRedLineHueHighStart;
+    public int RedLineHueLowEnd { get; init; } = DefaultRedLineHueLowEnd;
     public WindowRegion BiteRegion { get; init; } = WindowRegion.Full;
     public WindowRegion TensionRegion { get; init; } = new(400, 300, 1380, 350);
     public Dictionary<FishingImageSlot, ImageSearchOptions>? ImageSearches { get; init; }

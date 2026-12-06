@@ -745,6 +745,21 @@
                                 <StackPanel>
                                     <TextBlock Text="张力检测" Style="{StaticResource FishingHeading}" />
                                     <ItemsControl Style="{StaticResource FishingFieldList}" ItemsSource="{Binding TensionDetectionFields}" />
+                                    <Grid Margin="0,4,0,4" MinHeight="116">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="124" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <controls:HueRangeSelector Width="116" Height="116" VerticalAlignment="Center"
+                                                                   StartHue="{Binding ReelFields[7].Value, Mode=TwoWay}"
+                                                                   EndHue="{Binding ReelFields[8].Value, Mode=TwoWay}"
+                                                                   AutomationProperties.Name="红线色相范围"
+                                                                   AutomationProperties.HelpText="OpenCV H 刻度为 0 到 179，范围跨越 0。" />
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                            <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding ReelFields[7]}" />
+                                            <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding ReelFields[8]}" />
+                                        </StackPanel>
+                                    </Grid>
                                     <ContentControl ContentTemplate="{StaticResource RegionEditor}" Content="{Binding TensionRegion}" Focusable="False" />
                                 </StackPanel>
                             </controls:FishingColumns.Right>

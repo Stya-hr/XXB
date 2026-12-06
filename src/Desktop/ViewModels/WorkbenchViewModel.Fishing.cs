@@ -379,6 +379,23 @@ internal sealed partial class WorkbenchViewModel
             ReelField("红线松开后间隔", ReelVisionOptions.MinimumRedLineClickTimingMilliseconds,
                 ReelVisionOptions.MaximumRedLineClickTimingMilliseconds,
                 o => o.RedLineClickIntervalMilliseconds, (o, x) => o with { RedLineClickIntervalMilliseconds = x }, "ms"),
+            ReelField("红线色相高端起点", ReelVisionOptions.MinimumRedLineHue + 1,
+                ReelVisionOptions.MaximumRedLineHue, o => o.RedLineHueHighStart,
+                (o, x) => o with
+                {
+                    RedLineHueHighStart = Math.Clamp(x,
+                        Math.Clamp(o.RedLineHueLowEnd, ReelVisionOptions.MinimumRedLineHue,
+                            ReelVisionOptions.MaximumRedLineHue - 1) + 1,
+                        ReelVisionOptions.MaximumRedLineHue)
+                }, "H"),
+            ReelField("红线色相低端终点", ReelVisionOptions.MinimumRedLineHue,
+                ReelVisionOptions.MaximumRedLineHue - 1, o => o.RedLineHueLowEnd,
+                (o, x) => o with
+                {
+                    RedLineHueLowEnd = Math.Clamp(x, ReelVisionOptions.MinimumRedLineHue,
+                        Math.Clamp(o.RedLineHueHighStart, ReelVisionOptions.MinimumRedLineHue + 1,
+                            ReelVisionOptions.MaximumRedLineHue) - 1)
+                }, "H"),
             .. RegionFields("张力", RecognitionRegion.Tension)
         ];
         StaminaFields = RegionFields("体力", RecognitionRegion.Stamina);

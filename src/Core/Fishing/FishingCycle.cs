@@ -31,6 +31,18 @@ public sealed class FishingCycle(FishingOptions? settings = null)
     private int moves;
     public FishingStage Stage { get; private set; }
     public FishingTransition? LastTransition { get; private set; }
+    public bool IsDragArrivalPending => Stage == FishingStage.Drag && readySince.HasValue;
+
+    public bool IsAtDragArrival(FishingPoint target, FishingPoint? bobber)
+    {
+        if (!cast.ClosedLoop || bobber is not { ClassId: 1 } current)
+            return false;
+        var (dx, dy) = DragOffset(target, current);
+        return Math.Sqrt(dx * dx + dy * dy) < cast.Arrival;
+    }
+
+    private static (double X, double Y) DragOffset(FishingPoint target, FishingPoint bobber) =>
+        (target.X + 30 - bobber.X, target.Y - 30 - bobber.Y);
 
     public FishingAction[] Tick(FishingFrame frame, TimeSpan now)
     {
@@ -124,14 +136,13 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                     }
                     return [];
                 }
-                var dx = target.X + 30 - bobber.X;
-                var dy = target.Y - 30 - bobber.Y;
+                var (dx, dy) = DragOffset(target, bobber);
                 if (!cast.ClosedLoop)
                 {
                     Enter(options.Reel ? FishingStage.Bite : FishingStage.Search, now, FishingTransitionReason.DragUnverified);
                     return [new(ActionKind.Move, (int)dx, (int)dy), new(ActionKind.ReleaseLeft)];
                 }
-                if (bobber.ClassId == 1 && Math.Sqrt(dx * dx + dy * dy) < cast.Arrival)
+                if (IsAtDragArrival(target, bobber))
                     readySince ??= now;
                 else
                     readySince = null;

@@ -23,15 +23,30 @@ public sealed partial class YoloModel(string path, OnnxBackend backend, string? 
 
     public FishingDetections DetectDetailed(CapturedFrame frame, float threshold,
         float? floatThreshold = null, float? alternateThreshold = null, bool includeBoxes = false,
-        WindowRegion? searchRegion = null, int overlapThreshold = 45)
+        WindowRegion? searchRegion = null, int overlapThreshold = 45) =>
+        DetectDetailed(frame, threshold, floatThreshold, alternateThreshold, includeBoxes, searchRegion,
+            overlapThreshold, includeFishCandidates: false);
+
+    internal FishingDetections DetectDetailed(CapturedFrame frame, float threshold, float? floatThreshold,
+        float? alternateThreshold, bool includeBoxes, WindowRegion? searchRegion, int overlapThreshold,
+        bool includeFishCandidates)
     {
         var (tensor, scale, padX, padY) = Predict(frame);
+        return DecodeFish(frame, tensor, scale, padX, padY, threshold, floatThreshold, alternateThreshold,
+            includeBoxes, searchRegion, overlapThreshold, includeFishCandidates);
+    }
+
+    internal static FishingDetections DecodeFish(CapturedFrame frame, Tensor<float> tensor, double scale,
+        int padX, int padY, float threshold, float? floatThreshold, float? alternateThreshold,
+        bool includeBoxes, WindowRegion? searchRegion, int overlapThreshold, bool includeFishCandidates)
+    {
         if (tensor.Rank != 3 || tensor.Dimensions[2] != 6 && tensor.Dimensions[1] != 7)
             throw new InvalidOperationException("找鱼模型输出格式不受支持。");
         var nms = tensor.Dimensions[2] == 6;
         var count = tensor.Dimensions[nms ? 1 : 2];
         var results = new (FishingPoint? Point, float Score)[3];
         List<DetectionBox>? boxes = includeBoxes ? [] : null;
+        List<DetectionBox>? fishBoxes = includeFishCandidates ? [] : null;
         for (var index = 0; index < count; index++)
         {
             var label = nms ? (int)tensor[0, index, 5] : 0;
@@ -58,20 +73,28 @@ public sealed partial class YoloModel(string path, OnnxBackend backend, string? 
                 continue;
             if (score > results[label].Score)
                 results[label] = (point, score);
-            if (boxes is not null)
-            {
-                var halfWidth = nms ? (tensor[0, index, 2] - tensor[0, index, 0]) / 2 : tensor[0, 2, index] / 2;
-                var halfHeight = nms ? (tensor[0, index, 3] - tensor[0, index, 1]) / 2 : tensor[0, 3, index] / 2;
-                if (!(halfWidth > 0 && halfHeight > 0))
-                    continue;
-                var dx = halfWidth * WindowRegion.ReferenceWidth / (scale * frame.Width);
-                var dy = halfHeight * WindowRegion.ReferenceHeight / (scale * frame.Height);
-                boxes.Add(new(label, point.X - dx, point.Y - dy, point.X + dx, point.Y + dy, score));
-            }
+            if (boxes is null && (fishBoxes is null || label != 0))
+                continue;
+            var halfWidth = nms ? (tensor[0, index, 2] - tensor[0, index, 0]) / 2 : tensor[0, 2, index] / 2;
+            var halfHeight = nms ? (tensor[0, index, 3] - tensor[0, index, 1]) / 2 : tensor[0, 3, index] / 2;
+            if (!(halfWidth > 0 && halfHeight > 0) || !float.IsFinite(halfWidth) || !float.IsFinite(halfHeight))
+                continue;
+            var dx = halfWidth * WindowRegion.ReferenceWidth / (scale * frame.Width);
+            var dy = halfHeight * WindowRegion.ReferenceHeight / (scale * frame.Height);
+            var box = new DetectionBox(label, point.X - dx, point.Y - dy, point.X + dx, point.Y + dy, score);
+            boxes?.Add(box);
+            if (label == 0)
+                fishBoxes?.Add(box);
         }
-        if (!nms && boxes is not null && includeBoxes)
+        if (!nms && boxes is not null)
             boxes = SuppressOverlaps(boxes, overlapThreshold / 100d);
-        return new(results[0].Point, results[1].Point ?? results[2].Point, includeBoxes ? boxes : null);
+        if (!nms && fishBoxes is not null)
+            fishBoxes = SuppressOverlaps(fishBoxes, overlapThreshold / 100d);
+        return new(results[0].Point, results[1].Point ?? results[2].Point, boxes)
+        {
+            FishCandidates = fishBoxes?.ConvertAll(box => new FishCandidate(new(box.X, box.Y, 0), box.Score,
+                box.Right - box.Left, box.Bottom - box.Top))
+        };
     }
 
     private static List<DetectionBox> SuppressOverlaps(List<DetectionBox> boxes, double threshold)

@@ -8,7 +8,10 @@ public readonly record struct DetectionBox(int ClassId, double Left, double Top,
     public double Y => (Top + Bottom) / 2;
 }
 
-public readonly record struct FishingDetections(FishingPoint? Fish, FishingPoint? Float, IReadOnlyList<DetectionBox>? Boxes);
+public readonly record struct FishingDetections(FishingPoint? Fish, FishingPoint? Float, IReadOnlyList<DetectionBox>? Boxes)
+{
+    public IReadOnlyList<FishCandidate>? FishCandidates { get; init; }
+}
 
 public sealed record PatrolMask(byte[] Pixels, int Width, int Left, int Top, int Scale = 1, bool Coastline = false);
 

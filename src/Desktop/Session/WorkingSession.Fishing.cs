@@ -10,6 +10,7 @@ namespace XXB.Desktop.Session;
 internal sealed partial class WorkingSession
 {
     private static readonly TimeSpan DefaultFishingFrameDelay = TimeSpan.FromMilliseconds(33);
+    private const float DragFishDetectionThreshold = .30f;
     private readonly FishingInput input = new();
     private long patrolMovementUntil;
     private bool isReeling;
@@ -33,6 +34,8 @@ internal sealed partial class WorkingSession
         using var line = new YoloRoute(this, useCoast ? YoloModelKind.Coastline : YoloModelKind.WhiteLine, cancellationToken);
         using var coastMotion = useCoast ? new CoastlineMotion() : null;
         var cycle = new FishingCycle(options);
+        var castTarget = new FishingTargetTracker();
+        (nint Window, uint ProcessId) castWindow = default;
         var lineOptions = options.WhiteLine ?? new();
         var findOptions = options.Find ?? new();
         WhiteLinePatrol? patrol = null;
@@ -55,6 +58,12 @@ internal sealed partial class WorkingSession
             ReelVisionOptions.MinimumRedLineClickTimingMilliseconds, ReelVisionOptions.MaximumRedLineClickTimingMilliseconds);
         var currentCaptureDelay = DefaultFishingFrameDelay;
         capture.SetFrameDelay(currentCaptureDelay);
+        void ResetCycle()
+        {
+            cycle.Reset(clock.Elapsed);
+            castTarget.Reset();
+            castWindow = default;
+        }
         void UpdateCaptureDelay(FishingStage stage)
         {
             var requestedDelay = stage == FishingStage.Bite
@@ -92,7 +101,7 @@ internal sealed partial class WorkingSession
                         coast = null;
                         coastMotion?.Reset();
                         previousCoastAction = default;
-                        cycle.Reset(clock.Elapsed);
+                        ResetCycle();
                         SetPhase(ModuleId.Fishing, snapshot.Reason ?? "等待画面");
                     }
                     await Task.Delay(40, cancellationToken);
@@ -106,13 +115,20 @@ internal sealed partial class WorkingSession
                     coast = null;
                     coastMotion?.Reset();
                     previousCoastAction = default;
-                    cycle.Reset(clock.Elapsed);
+                    ResetCycle();
                     SetPhase(ModuleId.Fishing, "等待目标窗口回到前台");
                     await Task.Delay(100, cancellationToken);
                     continue;
                 }
 
                 sequence = frame.Sequence;
+                if (frameStage is (FishingStage.Cast or FishingStage.Drag) &&
+                    castWindow != (frame.Window, frame.ProcessId))
+                {
+                    ReleaseFishingInput();
+                    ResetCycle();
+                    continue;
+                }
                 var threshold = GetInference(InferenceTask.LineSegmentation).Threshold / 100f;
                 var lineModel = line.Model;
                 var radius = patrol?.Radius ?? lineOptions.OuterRadius;
@@ -139,10 +155,15 @@ internal sealed partial class WorkingSession
                 else
                 {
                     var confidence = GetInference(InferenceTask.Detection).Threshold / 100f;
+                    var fishThreshold = frameStage == FishingStage.Drag
+                        ? Math.Min(confidence, DragFishDetectionThreshold)
+                        : confidence;
                     searchRegion = findOptions.Region(needPatrol && (patrol is not null || coast is not null));
-                    fishTask = Task.Run(() => fishModel.DetectDetailed(frame, confidence,
+                    fishTask = Task.Run(() => fishModel.DetectDetailed(frame, fishThreshold,
                         options.FloatThreshold / 100f, options.AlternateFloatThreshold / 100f,
-                        showPreview, searchRegion, findOptions.OverlapThreshold), cancellationToken);
+                        showPreview, searchRegion, findOptions.OverlapThreshold,
+                        includeFishCandidates: frameStage is FishingStage.Align or FishingStage.Cast or FishingStage.Drag),
+                        cancellationToken);
                 }
                 await Task.WhenAll(lineTask, fishTask, coastTask);
                 cancellationToken.ThrowIfCancellationRequested();
@@ -152,12 +173,24 @@ internal sealed partial class WorkingSession
                     ReleaseFishingInput();
                     coastMotion?.Reset();
                     previousCoastAction = default;
-                    cycle.Reset(clock.Elapsed);
+                    ResetCycle();
                     continue;
                 }
                 var now = clock.Elapsed;
                 var detections = fishTask.Result;
-                var (fishPosition, floatPosition, _) = detections;
+                var floatPosition = detections.Float;
+                if (frameStage is FishingStage.Cast or FishingStage.Drag)
+                {
+                    var allowSwitch = frameStage == FishingStage.Drag &&
+                        floatPosition.HasValue && !cycle.IsDragArrivalPending;
+                    var selected = castTarget.Select(detections.FishCandidates ?? [], now, allowSwitch,
+                        point => cycle.IsAtDragArrival(point, floatPosition));
+                    detections = detections with { Fish = selected };
+                    if (castTarget.LastSwitch is { } change)
+                        Log(LogLevel.Normal, "钓鱼",
+                            $"拖漂换鱼｜原鱼 {change.PreviousScore:F2} → 新鱼 {change.NewScore:F2}｜持续领先 {change.LeadTime.TotalMilliseconds:F0} ms");
+                }
+                var fishPosition = detections.Fish;
                 if (cycle.Stage == FishingStage.Search && fishPosition.HasValue)
                     searchCooldown = now + searchDelay;
                 var direction = lineTask.Result;
@@ -229,7 +262,7 @@ internal sealed partial class WorkingSession
                 if (capture.Latest.Frame is not { } active || active.Window != frame.Window || active.ProcessId != frame.ProcessId)
                 {
                     ReleaseFishingInput();
-                    cycle.Reset(clock.Elapsed);
+                    ResetCycle();
                     continue;
                 }
                 if (runLog is not null && runLog.ObserveRedLine(stage, observed.RedLine))
@@ -241,6 +274,17 @@ internal sealed partial class WorkingSession
                     Log(LogLevel.Normal, "钓鱼", $"新收获对话首段匹配标记：{cue}，开始点击识别区域");
                 }
                 var actions = cycle.Tick(observed, now);
+                if (stage == FishingStage.Align && cycle.Stage == FishingStage.Cast)
+                {
+                    castTarget.Select(detections.FishCandidates ?? [], now, allowSwitch: false);
+                    castWindow = (frame.Window, frame.ProcessId);
+                }
+                if (stage is (FishingStage.Cast or FishingStage.Drag) &&
+                    cycle.Stage is not (FishingStage.Cast or FishingStage.Drag))
+                {
+                    castTarget.Reset();
+                    castWindow = default;
+                }
                 TimeSpan? bitePressElapsed = null;
                 if (cycle.LastTransition is { Reason: FishingTransitionReason.BiteDetected } &&
                     biteDetectedAt is { } detectedAt && actions.Length == 1 &&

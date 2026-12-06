@@ -1,25 +1,43 @@
-# XXB
+<div align="center">
 
-XXB 是面向《星布谷地》的 Windows 桌面辅助工具，使用 .NET 10 和 WPF 开发。
+  <img src="docs/images/xxb-icon.png" width="128" alt="XXB">
+  <h1>XXB</h1>
+
+  <p>面向《星布谷地》的 Windows 桌面辅助工具 · .NET 10 + WPF</p>
+
+  <p>
+    <a href="https://dotnet.microsoft.com/download/dotnet/10.0"><img alt="platform" src="https://img.shields.io/badge/platform-Windows-1E9BFA?logo=windows&style=flat-square"></a>
+    <a href="https://github.com/mywen35-beep/XXB/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/mywen35-beep/XXB?style=flat-square&color=1E9BFA&logo=visualstudio"></a>
+    <a href="https://github.com/mywen35-beep/XXB/downloads"><img alt="downloads" src="https://img.shields.io/github/downloads/mywen35-beep/XXB/total?style=flat-square&color=1E9BFA&logo=github"></a>
+  </p>
+
+</div>
+
+
+
+
 
 ## 功能介绍
 
 1、自动钓鱼：已有自动寻路、识别鱼、自动抛竿、自动收线、体力补充功能，可按需选用。软件现默认提供海钓、湖钓、后台自动拉线三种模板，用户也可自行调整参数。
+
 ![钓鱼模板与步骤开关](docs/images/fishing-template.png)
 
 2、获取识别：开启后自动ocr识别获取的物品，比如钓鱼收获。同时在主界面可查看获取统计。
+
 ![获取识别统计](docs/images/creature-statistics.png)
 
 3、模拟花朵杂交，自动计算判定次数。
+
 ![花朵杂交模拟](docs/images/flower-hybridization.png)
 
-## XXB问题反馈＆交流群
+## XXB问题反馈
 
-qq群：1138594963
+提[issue](https://github.com/mywen35-beep/XXB/issues)或群聊反馈（qq群：1138594963）
 
 ## 下载安装
 
-软件提供便携版zip，解压后即可运行 XXB.exe。
+软件提供[便携版zip](https://github.com/mywen35-beep/XXB/releases)，解压后即可运行 XXB.exe。
 
 ## 使用教程
 
@@ -36,7 +54,7 @@ qq群：1138594963
 
 2、部分功能需管理员权限运行才可使用，设置页提供管理员启动开关，建议首次运行打开开关.
 
-3、yolo推理默认提供 CPU 和 DirectML 两种推理方式。CUDA/TensorRT 是可选后端，需要另行配置 NVIDIA 运行环境。
+3、yolo推理默认提供 CPU 和 DirectML 两种推理方式（a卡也支持）。CUDA/TensorRT 是可选后端，需要另行配置 NVIDIA 运行环境。
 
 
 ## 开发者

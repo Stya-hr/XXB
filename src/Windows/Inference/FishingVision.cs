@@ -187,8 +187,14 @@ public sealed class FishingVision : IDisposable
         using var high = new Mat();
         using var low = new Mat();
         Cv2.CvtColor(image, hsv, ColorConversionCodes.BGR2HSV);
-        Cv2.InRange(hsv, new Scalar(150, 60, 100), new Scalar(179, 255, 255), high);
-        Cv2.InRange(hsv, new Scalar(0, 190, 150), new Scalar(8, 255, 255), low);
+        var highHueStart = Math.Clamp(options.RedLineHueHighStart,
+            ReelVisionOptions.MinimumRedLineHue + 1, ReelVisionOptions.MaximumRedLineHue);
+        var lowHueEnd = Math.Clamp(options.RedLineHueLowEnd,
+            ReelVisionOptions.MinimumRedLineHue, highHueStart - 1);
+        Cv2.InRange(hsv, new Scalar(highHueStart, 60, 100),
+            new Scalar(ReelVisionOptions.MaximumRedLineHue, 255, 255), high);
+        Cv2.InRange(hsv, new Scalar(ReelVisionOptions.MinimumRedLineHue, 190, 150),
+            new Scalar(lowHueEnd, 255, 255), low);
         Cv2.BitwiseOr(high, low, high);
         if (Cv2.CountNonZero(high) == 0)
             return false;
