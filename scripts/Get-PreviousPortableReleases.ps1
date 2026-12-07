@@ -26,6 +26,7 @@ $apiHeaders = @{
 }
 
 $current = [version]$CurrentVersion
+$minimumBaseVersion = [version]'1.1.0'
 $selected = [System.Collections.Generic.List[object]]::new()
 $page = 1
 $rateLimited = $false
@@ -56,6 +57,7 @@ while ($selected.Count -lt $Count) {
             continue
         }
         $baseVersion = $Matches.version
+        if ([version]$baseVersion -lt $minimumBaseVersion) { continue }
         if ([version]$baseVersion -ge $current) { continue }
 
         $manifestAsset = @($release.assets | Where-Object name -EQ 'XXB-update.json')

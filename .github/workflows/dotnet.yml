@@ -99,7 +99,13 @@ jobs:
 
           gitcode_url="https://gitcode.com/${GITCODE_REPOSITORY}.git"
           gitcode_git push "$gitcode_url" "$source_ref:refs/heads/main"
-          gitcode_git push --tags "$gitcode_url"
+          if [[ "$GITHUB_REF" == "refs/tags/v1.1.0" ]]; then
+            gitcode_git push \
+              --force-with-lease=refs/tags/v1.1.0:7ab129ff10d916a116d1d1adcf82e8dd313c1e1d \
+              "$gitcode_url" "$GITHUB_REF:refs/tags/v1.1.0"
+          else
+            gitcode_git push --tags "$gitcode_url"
+          fi
 
   release:
     if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
@@ -141,70 +147,6 @@ jobs:
               '[]',
               [Text.UTF8Encoding]::new($false)
             )
-          }
-      - name: Restore portable model assets
-        shell: pwsh
-        env:
-          PORTABLE_MODEL_BOOTSTRAP_URL: https://github.com/mywen35-beep/XXB/releases/download/v1.0.2/XXBv1.0.2-win-x64-portable.zip
-          PORTABLE_MODEL_BOOTSTRAP_SHA256: 4810e2197c01d0290038373d5aa1346955d30fe64b7209081938865534ebaef
-        run: |
-          $modelFolders = @('fish', 'baixian', 'haiyang')
-          $sourceAssets = $null
-          $indexPath = './artifacts/previous-packages.json'
-          if (Test-Path -LiteralPath $indexPath) {
-            $previousPackages = @(
-              Get-Content -LiteralPath $indexPath -Raw | ConvertFrom-Json
-            )
-            foreach ($previousPackage in $previousPackages) {
-              $candidateAssets = Join-Path $previousPackage.directory 'app/assets'
-              $hasAllModels = $true
-              foreach ($folder in $modelFolders) {
-                $candidateDirectory = Join-Path $candidateAssets $folder
-                if (!(Test-Path -LiteralPath $candidateDirectory -PathType Container) -or
-                    !(Get-ChildItem -LiteralPath $candidateDirectory -Filter '*.onnx' -File |
-                      Select-Object -First 1)) {
-                  $hasAllModels = $false
-                  break
-                }
-              }
-              if ($hasAllModels) {
-                $sourceAssets = $candidateAssets
-                Write-Host "Using model assets from portable release v$($previousPackage.version)."
-                break
-              }
-            }
-          }
-
-          if (!$sourceAssets) {
-            $bootstrapArchive = Join-Path $env:RUNNER_TEMP 'XXBv1.0.2-win-x64-portable.zip'
-            $bootstrapDirectory = Join-Path $env:RUNNER_TEMP 'xxb-v1.0.2-model-bootstrap'
-            Invoke-WebRequest -Uri $env:PORTABLE_MODEL_BOOTSTRAP_URL -OutFile $bootstrapArchive
-            $actualHash = (Get-FileHash -LiteralPath $bootstrapArchive -Algorithm SHA256).Hash
-            if (!$actualHash.Equals($env:PORTABLE_MODEL_BOOTSTRAP_SHA256,
-                [StringComparison]::OrdinalIgnoreCase)) {
-              throw 'The v1.0.2 model bootstrap package failed SHA-256 verification.'
-            }
-            Expand-Archive -LiteralPath $bootstrapArchive -DestinationPath $bootstrapDirectory -Force
-            $sourceAssets = Join-Path $bootstrapDirectory 'XXB/app/assets'
-            Write-Host 'Using verified model assets from the v1.0.2 portable release.'
-          }
-
-          foreach ($folder in $modelFolders) {
-            $sourceDirectory = Join-Path $sourceAssets $folder
-            $models = @(Get-ChildItem -LiteralPath $sourceDirectory -Filter '*.onnx' -File)
-            if ($models.Count -eq 0) {
-              throw "Portable model source is missing assets/$folder ONNX files."
-            }
-
-            $targetDirectory = Join-Path './assets/local' $folder
-            $null = New-Item -ItemType Directory -Force -Path $targetDirectory
-            $existingModels = @(
-              Get-ChildItem -LiteralPath $targetDirectory -Filter '*.onnx' -File
-            )
-            if ($existingModels.Count -eq 0) {
-              Copy-Item -LiteralPath $models.FullName -Destination $targetDirectory
-              Write-Host "Restored $($models.Count) ONNX model(s) in assets/$folder."
-            }
           }
       - name: Build full and delta packages
         shell: pwsh

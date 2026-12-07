@@ -45,6 +45,9 @@ $previousPackages = [System.Collections.Generic.List[object]]::new()
 $previousVersions = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 for ($index = 0; $index -lt $PreviousVersion.Count; $index++) {
     $baseVersion = $PreviousVersion[$index]
+    if ([version]$baseVersion -lt [version]'1.1.0') {
+        throw "PreviousVersion $baseVersion is below the minimum supported update base 1.1.0."
+    }
     if ([version]$baseVersion -ge [version]$version) {
         throw "PreviousVersion $baseVersion must be older than the current application version $version."
     }
