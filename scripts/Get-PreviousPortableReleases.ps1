@@ -7,6 +7,8 @@ param(
     [Parameter(Mandatory)]
     [ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')]
     [string] $Repository,
+    [Parameter(Mandatory)]
+    [string] $GitCodeToken,
     [ValidateRange(0, 10)]
     [int] $Count = 3
 )
@@ -17,7 +19,8 @@ $downloadDirectory = Join-Path $artifactDirectory 'previous-packages'
 $indexPath = Join-Path $artifactDirectory 'previous-packages.json'
 $null = New-Item -ItemType Directory -Force -Path $downloadDirectory
 $apiRoot = "https://api.gitcode.com/api/v5/repos/$Repository"
-$headers = @{
+$apiHeaders = @{
+    Authorization = "Bearer $GitCodeToken"
     Accept = 'application/json'
     'User-Agent' = 'XXB-release-workflow'
 }
@@ -25,11 +28,24 @@ $headers = @{
 $current = [version]$CurrentVersion
 $selected = [System.Collections.Generic.List[object]]::new()
 $page = 1
+$rateLimited = $false
 while ($selected.Count -lt $Count) {
-    $releases = @(
-        Invoke-RestMethod -Uri "$apiRoot/releases?direction=desc&per_page=100&page=$page" `
-            -Headers $headers
-    )
+    try {
+        $releases = @(
+            Invoke-RestMethod -Uri "$apiRoot/releases?direction=desc&per_page=100&page=$page" `
+                -Headers $apiHeaders
+        )
+    }
+    catch {
+        $statusCode = 0
+        if ($_.Exception.Response) {
+            $statusCode = [int]$_.Exception.Response.StatusCode
+        }
+        if ($statusCode -ne 429) { throw }
+        Write-Warning 'GitCode Releases API rate limit reached; preparing a full-package-only release.'
+        $rateLimited = $true
+        break
+    }
     if ($releases.Count -eq 0) { break }
     $page++
 
@@ -112,3 +128,6 @@ while ($selected.Count -lt $Count) {
     (ConvertTo-Json -InputObject @($selected.ToArray()) -Depth 4),
     [Text.UTF8Encoding]::new($false))
 Write-Host "已准备 $($selected.Count) 个历史增量基线。"
+if ($rateLimited) {
+    Write-Host '本次发布将使用完整包，不生成增量包。'
+}
