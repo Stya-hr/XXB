@@ -287,9 +287,10 @@ internal static class Program
 
             var destination = ResolveSafePath(stageDirectory, pair.Key);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            using var input = entry.Open();
-            using var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None);
-            input.CopyTo(output);
+            using (var input = entry.Open())
+            using (var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None))
+                input.CopyTo(output);
+
             if (!HashFile(destination).Equals(pair.Value.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"增量文件 SHA-256 校验失败：{pair.Key}");
         }
