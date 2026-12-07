@@ -17,6 +17,7 @@ internal sealed record FishingDetectionRequest
     public bool DetectLine { get; init; }
     public bool DetectCoast { get; init; }
     public bool ListenForBite { get; init; }
+    public bool DetectNavigationTab { get; init; }
     public bool ShowPreview { get; init; }
     public float FishThreshold { get; init; }
     public float FloatThreshold { get; init; }
@@ -48,6 +49,8 @@ internal sealed record FishingDetectionSnapshot(
     WindowRegion? SearchRegion,
     bool LineReady,
     TimeSpan? BiteRecognitionElapsed,
+    bool? NavigationTabVisible,
+    TimeSpan NavigationTabCheckedAt,
     string? ModelError);
 
 /// <summary>
@@ -76,6 +79,9 @@ internal sealed class FishingDetectionLoop : IDisposable
     private FishingDetectionSnapshot? latest;
     private long lastSequence = -1;
     private TimeSpan nextBiteScan;
+    private TimeSpan nextNavigationTabScan;
+    private bool? navigationTabVisible;
+    private TimeSpan navigationTabCheckedAt;
     private Exception? failure;
     private bool disposed;
 
@@ -228,10 +234,22 @@ internal sealed class FishingDetectionLoop : IDisposable
             nextBiteScan = clock.Elapsed + TimeSpan.FromMilliseconds(150);
         TimeSpan? biteElapsed = null;
         var observation = Observe(frame, current, detections, listen, out biteElapsed);
+        if (!current.DetectNavigationTab)
+        {
+            nextNavigationTabScan = TimeSpan.Zero;
+            navigationTabVisible = null;
+            navigationTabCheckedAt = TimeSpan.Zero;
+        }
+        else if (vision is not null && clock.Elapsed >= nextNavigationTabScan)
+        {
+            navigationTabVisible = vision.DetectTool(frame);
+            navigationTabCheckedAt = clock.Elapsed;
+            nextNavigationTabScan = navigationTabCheckedAt + TimeSpan.FromMilliseconds(500);
+        }
 
         return new FishingDetectionSnapshot(frame.Sequence, Stopwatch.GetTimestamp(), producedAt, frame,
             detections, lineTask.Result, coastTask.Result, observation, patrolPreview, current.SearchRegion,
-            line?.Model is not null, biteElapsed, modelError);
+            line?.Model is not null, biteElapsed, navigationTabVisible, navigationTabCheckedAt, modelError);
     }
 
     /// <summary>

@@ -24,20 +24,6 @@
                             </Grid>
                         </Border>
                         <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="12,14">
-                            <Grid AutomationProperties.AutomationId="SettingsRuntimeEnvironment">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="100" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="运行环境" Style="{StaticResource SectionTitle}"
-                                           VerticalAlignment="Center" Margin="0,0,12,0" />
-                                <Button Grid.Column="1" Content="检查运行环境" HorizontalAlignment="Left"
-                                        Command="{Binding CheckRuntimeEnvironment}" IsEnabled="{Binding CanEditInferenceDevice}"
-                                        CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=Window}}"
-                                        AutomationProperties.AutomationId="CheckRuntimeEnvironment" />
-                            </Grid>
-                        </Border>
-                        <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="12,14">
                             <Grid AutomationProperties.AutomationId="SettingsStartup">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="100" />
@@ -53,7 +39,7 @@
                                     <controls:ToggleSwitch Style="{StaticResource Switch}" Content="管理员启动"
                                                            VerticalAlignment="Center"
                                                            IsChecked="{Binding RunAsAdministrator, Mode=TwoWay}" />
-                                    <TextBlock Grid.Row="1" Text="下次打开软件时请求管理员权限，当前窗口不会立即重启。"
+                                    <TextBlock Grid.Row="1" Text="开启后可选择立即以管理员身份重启；稍后重启则在下次启动时请求管理员权限。"
                                                Style="{StaticResource Supporting}" TextWrapping="Wrap" Margin="0,6,0,0" />
                                 </Grid>
                             </Grid>

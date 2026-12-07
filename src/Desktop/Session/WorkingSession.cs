@@ -9,6 +9,7 @@ using XXB.Core.Runtime;
 using XXB.Windows.Capture;
 using XXB.Windows.Ocr;
 using XXB.Windows.Storage;
+using XXB.Desktop;
 using XXB.Desktop.Themes;
 
 namespace XXB.Desktop.Session;
@@ -442,8 +443,10 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         }
         catch (Exception error)
         {
-            phases[module] = "运行失败";
-            Log(LogLevel.Error, ModuleName(module), fishingLog?.Summary($"运行失败：{error.Message}") ?? error.Message);
+            var administratorHint = AdministratorTroubleshootingHint;
+            phases[module] = $"运行失败{administratorHint}";
+            var detail = fishingLog?.Summary($"运行失败：{error.Message}") ?? error.Message;
+            Log(LogLevel.Error, ModuleName(module), $"{detail}{administratorHint}");
         }
         finally
         {
@@ -624,11 +627,21 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
 
     private void SetPhase(ModuleId module, string phase)
     {
+        if (phase.Contains("截图", StringComparison.OrdinalIgnoreCase) ||
+            phase.Contains("PrintWindow", StringComparison.OrdinalIgnoreCase))
+            phase += AdministratorTroubleshootingHint;
+
         if (phases.GetValueOrDefault(module) == phase)
             return;
         phases[module] = phase;
         Notify();
     }
+
+    private string AdministratorTroubleshootingHint => StartupElevation.IsAdministrator()
+        ? ""
+        : settings.RunAsAdministrator
+            ? "；管理员启动已开启，请重启软件后重试"
+            : "；可在设置页开启管理员启动，重启后再试";
 
     private void SaveSettings()
     {

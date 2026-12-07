@@ -68,6 +68,7 @@ public partial class App : Application
             viewModel.InitializeUpdates(enabled: false);
         }
         MainWindow.Show();
+        viewModel.StartUpdateChecks();
         if (restoreShutdownMode)
             ShutdownMode = originalShutdownMode;
     }

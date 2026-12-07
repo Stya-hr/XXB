@@ -190,6 +190,44 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "Portable package generation failed with exit code $LASTEXITCODE."
           }
+      - name: Prepare release notes
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.release_version }}
+        run: |
+          $version = $env:RELEASE_VERSION
+          $releaseBody = Get-Content -LiteralPath './CHANGELOG.md' -Raw
+          $headingPattern = "(?im)^##\s+V?$([regex]::Escape($version))\s*$"
+          $heading = [regex]::Match($releaseBody, $headingPattern)
+          if (!$heading.Success) {
+            throw "CHANGELOG.md has no release section for v$version."
+          }
+
+          $bodyStart = $heading.Index + $heading.Length
+          $nextHeading = [regex]::Match($releaseBody.Substring($bodyStart), '(?m)^##\s+')
+          $bodyEnd = if ($nextHeading.Success) { $bodyStart + $nextHeading.Index } else { $releaseBody.Length }
+          $releaseNotes = $releaseBody.Substring($bodyStart, $bodyEnd - $bodyStart).Trim()
+          if ([string]::IsNullOrWhiteSpace($releaseNotes)) {
+            throw "CHANGELOG.md release section for v$version is empty."
+          }
+
+          [IO.File]::WriteAllText(
+            './artifacts/release-notes.md',
+            $releaseNotes,
+            [Text.UTF8Encoding]::new($false)
+          )
+      - name: Stage GitHub Release assets
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: portable-release-assets-v${{ needs.build.outputs.release_version }}
+          path: |
+            artifacts/XXBv${{ needs.build.outputs.release_version }}-win-x64-portable*.zip
+            artifacts/XXB-update.json
+            artifacts/release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
       - name: Publish GitCode Release and assets
         shell: pwsh
         env:
@@ -201,3 +239,29 @@ jobs:
             -Version $env:RELEASE_VERSION `
             -Repository $env:RELEASE_REPOSITORY `
             -ReleaseBodyPath './CHANGELOG.md'
+
+  publish-github-release:
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    needs: [build, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download staged release assets
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: portable-release-assets-v${{ needs.build.outputs.release_version }}
+          path: artifacts
+      - name: Publish GitHub Release and assets
+        uses: softprops/action-gh-release@v3.0.5
+        with:
+          tag_name: ${{ needs.build.outputs.release_tag }}
+          name: XXB ${{ needs.build.outputs.release_tag }}
+          body_path: artifacts/release-notes.md
+          files: |
+            artifacts/XXBv${{ needs.build.outputs.release_version }}-win-x64-portable*.zip
+            artifacts/XXB-update.json
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          make_latest: true
+          token: ${{ github.token }}

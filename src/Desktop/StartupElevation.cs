@@ -10,6 +10,7 @@ namespace XXB.Desktop;
 internal static class StartupElevation
 {
     private const int ErrorCancelled = 1223;
+    private static readonly Lazy<bool> AdministratorStatus = new(IsCurrentProcessAdministrator);
 
     public static bool TryEnsure(IReadOnlyList<string> args)
     {
@@ -18,17 +19,7 @@ internal static class StartupElevation
 
         try
         {
-            var executable = Environment.ProcessPath
-                ?? throw new InvalidOperationException("无法确定当前程序路径。");
-            var start = new ProcessStartInfo(executable)
-            {
-                UseShellExecute = true,
-                Verb = "runas",
-                WorkingDirectory = AppContext.BaseDirectory
-            };
-            foreach (var argument in args)
-                start.ArgumentList.Add(argument);
-            Process.Start(start);
+            StartElevated(args);
             return false;
         }
         catch (Win32Exception error) when (error.NativeErrorCode == ErrorCancelled)
@@ -41,6 +32,43 @@ internal static class StartupElevation
             MessageBox.Show($"管理员启动失败：{error.Message}", "XXB", MessageBoxButton.OK, MessageBoxImage.Error);
             return false;
         }
+    }
+
+    public static bool TryRestartAsAdministrator(out string? error)
+    {
+        error = null;
+        try
+        {
+            StartElevated(Environment.GetCommandLineArgs().Skip(1).ToArray());
+            return true;
+        }
+        catch (Win32Exception exception) when (exception.NativeErrorCode == ErrorCancelled)
+        {
+            return false;
+        }
+        catch (Exception exception)
+        {
+            error = exception.Message;
+            return false;
+        }
+    }
+
+    private static void StartElevated(IReadOnlyList<string> args)
+    {
+        var executable = Environment.ProcessPath
+            ?? throw new InvalidOperationException("无法确定当前程序路径。");
+        var start = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = true,
+            Verb = "runas",
+            WorkingDirectory = AppContext.BaseDirectory
+        };
+        foreach (var argument in args)
+            start.ArgumentList.Add(argument);
+
+        using var process = Process.Start(start);
+        if (process is null)
+            throw new InvalidOperationException("无法启动管理员进程。");
     }
 
     private static bool IsEnabled(bool development)
@@ -65,7 +93,9 @@ internal static class StartupElevation
         return false;
     }
 
-    private static bool IsAdministrator()
+    internal static bool IsAdministrator() => AdministratorStatus.Value;
+
+    private static bool IsCurrentProcessAdministrator()
     {
         using var identity = WindowsIdentity.GetCurrent();
         return identity.IsAuthenticated &&

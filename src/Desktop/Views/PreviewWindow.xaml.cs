@@ -47,7 +47,7 @@ public partial class PreviewWindow : WorkbenchWindow
         Markers.IsChecked = markerPanelOpen = preferences.PanelOpen;
         UpdateMarkerControls();
         changing = false;
-        refresh = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(100) };
+        refresh = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(16) };
         refresh.Tick += (_, _) => Refresh();
     }
 
@@ -135,7 +135,7 @@ public partial class PreviewWindow : WorkbenchWindow
         var findRegion = session.GetModule(ModuleId.Fishing).IsRunning
             ? detail?.SearchRegion
             : fishing.AutoFind ? fishing.Find.Region(fishing.AutoPatrol) : null;
-        Canvas.UpdateFrame(detail?.Frame ?? frame, detail, fishing, session.Region, findRegion, ActiveMarkers);
+        Canvas.UpdateFrame(frame, detail, fishing, session.Region, findRegion, ActiveMarkers);
         Waiting.Text = session.PreviewStatus;
         Waiting.Visibility = frame is null ? Visibility.Visible : Visibility.Collapsed;
     }

@@ -120,16 +120,25 @@ internal static partial class Program
 
                             var targetLabel = FindVisual<Label>(window, item => Equals(item.Content, "目标窗口"))
                                 ?? throw new Exception("Window target label missing in dark mode.");
-                            var safeMode = FindVisual<ToggleSwitch>(window, item => Equals(item.Content, "安全模式"))
-                                ?? throw new Exception("Safe mode switch missing in dark mode.");
-                            Check(IsColor(targetLabel.Foreground, darkInk) && IsColor(safeMode.Foreground, darkInk),
-                                "form labels and switch text use the dark theme foreground");
+                            Check(IsColor(targetLabel.Foreground, darkInk),
+                                "form labels use the dark theme foreground");
                             var targetPicker = FindVisual<ComboBox>(window, item => item.Name == "TargetPicker")
                                 ?? throw new Exception("Window target picker missing in dark mode.");
                             var targetArrow = FindVisual<TextBlock>(targetPicker, item => item.Text == "\uE70D")
                                 ?? throw new Exception("Window target picker arrow missing in dark mode.");
                             Check(IsColor(targetArrow.Foreground, darkMuted),
                                 "standard combo box arrow uses the dark theme muted foreground");
+                        }
+
+                        if (pageKey == "DebugPage")
+                        {
+                            viewModel.DebugTab = 1;
+                            window.UpdateLayout();
+                            var safeMode = FindVisual<ToggleSwitch>(window,
+                                item => AutomationProperties.GetAutomationId(item) == "SafeMode")
+                                ?? throw new Exception("Safe mode switch missing in log settings.");
+                            Check(IsColor(safeMode.Foreground, darkInk),
+                                "safe mode switch text uses the dark theme foreground");
                         }
 
                         if (pageKey == "FishingPage")

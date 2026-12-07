@@ -125,6 +125,7 @@ public sealed class SharedCapture : IDisposable, IAsyncDisposable
                     }
                 }
 
+                var captureStartedAt = Stopwatch.GetTimestamp();
                 CaptureResult result;
                 try
                 {
@@ -146,7 +147,10 @@ public sealed class SharedCapture : IDisposable, IAsyncDisposable
                     var capturedAt = Stopwatch.GetTimestamp();
                     Volatile.Write(ref latest, new Snapshot(result, capturedAt));
                     retryAt = result.Frame is null ? capturedAt + Stopwatch.Frequency / 2 : 0;
-                    Monitor.Wait(gate, result.Frame is null ? TimeSpan.FromMilliseconds(500) : frameDelay);
+                    var remainingDelay = frameDelay - Stopwatch.GetElapsedTime(captureStartedAt);
+                    Monitor.Wait(gate, result.Frame is null
+                        ? TimeSpan.FromMilliseconds(500)
+                        : remainingDelay > TimeSpan.Zero ? remainingDelay : TimeSpan.Zero);
                 }
             }
         }

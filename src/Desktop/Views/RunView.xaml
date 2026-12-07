@@ -1,21 +1,16 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                    xmlns:controls="clr-namespace:XXB.Desktop.Controls">
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <DataTemplate x:Key="RunPage">
         <StackPanel>
             <DockPanel Margin="0,0,0,16" MinHeight="{StaticResource ControlHeight}">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button Command="{Binding TogglePreview}" AutomationProperties.Name="{Binding PreviewLabel}"
-                            AutomationProperties.AutomationId="TogglePreview" Margin="0,0,12,0">
+                            AutomationProperties.AutomationId="TogglePreview">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE7F4;" Style="{StaticResource Glyph}" />
                             <TextBlock Text="{Binding PreviewLabel}" />
                         </StackPanel>
                     </Button>
-                    <controls:ToggleSwitch Style="{StaticResource Switch}" Content="安全模式"
-                                           AutomationProperties.AutomationId="SafeMode"
-                                           ToolTip="开启后不操作键鼠，仅识别。"
-                                           IsChecked="{Binding SafeMode, Mode=TwoWay}" />
                 </StackPanel>
                 <TextBlock Text="运行" Style="{StaticResource PageTitle}" />
             </DockPanel>

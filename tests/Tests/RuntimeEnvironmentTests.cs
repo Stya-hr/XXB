@@ -118,10 +118,9 @@ internal static partial class Program
         try
         {
             vm.Navigate.Execute("Settings");
-            Button? button = null;
-            Check(PumpUntil(() => (button = FindVisual<Button>(window,
-                control => AutomationProperties.GetAutomationId(control) == "CheckRuntimeEnvironment")) is { IsEnabled: true, IsVisible: true }, 3000),
-                "settings displays the enabled check button");
+            Check(FindVisual<Button>(window,
+                control => AutomationProperties.GetAutomationId(control) == "CheckRuntimeEnvironment") is null,
+                "settings no longer displays the runtime environment section");
             Exception? dialogFailure = null;
             window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
             {
@@ -143,7 +142,7 @@ internal static partial class Program
                 catch (Exception error) { dialogFailure = error; }
                 finally { dialog?.Close(); }
             });
-            button!.Command.Execute(button.CommandParameter);
+            vm.CheckRuntimeEnvironment.Execute(window);
             if (dialogFailure is not null)
                 throw new InvalidOperationException("Runtime dialog verification failed.", dialogFailure);
         }

@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
 using XXB.Core.Fishing;
+using XXB.Desktop;
 using XXB.Desktop.Session;
 using XXB.Desktop.Themes;
 using XXB.Desktop.Views;
@@ -230,7 +231,43 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public bool CanSelectTarget => RunningCount == 0 && CanEditFishing;
     public string TargetStatus => CanSelectTarget ? "" : "运行期间锁定";
     public bool SafeMode { get => session.SafeMode; set => session.SetSafeMode(value); }
-    public bool RunAsAdministrator { get => session.RunAsAdministrator; set => session.SetRunAsAdministrator(value); }
+    public bool RunAsAdministrator
+    {
+        get => session.RunAsAdministrator;
+        set
+        {
+            if (session.RunAsAdministrator == value)
+                return;
+
+            session.SetRunAsAdministrator(value);
+            if (!value || session is not WorkingSession)
+                return;
+
+            const string prompt = "已保存管理员启动设置。是否立即以管理员身份重启？\n选择“否”后，设置将在下次启动时生效。";
+            var owner = Application.Current?.MainWindow;
+            var answer = owner is null
+                ? MessageBox.Show(prompt, "管理员启动", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
+                : MessageBox.Show(owner, prompt, "管理员启动", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+            if (answer != MessageBoxResult.Yes)
+                return;
+
+            if (!StartupElevation.TryRestartAsAdministrator(out var error))
+            {
+                if (error is not null)
+                {
+                    const string title = "管理员启动失败";
+                    var message = $"无法立即以管理员身份重启：{error}\n管理员启动设置已保留，下次启动时仍会请求权限。";
+                    if (owner is null)
+                        MessageBox.Show(message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+                    else
+                        MessageBox.Show(owner, message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+                return;
+            }
+
+            owner?.Close();
+        }
+    }
     public IReadOnlyList<ThemeModeChoice> ThemeModeChoices => ThemeManager.Choices;
     public string ThemeModeKey
     {

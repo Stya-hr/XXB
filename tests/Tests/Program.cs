@@ -2666,14 +2666,15 @@ internal static partial class Program
         CheckBox FindCheck(string id) => FindVisual<CheckBox>(window, item => AutomationProperties.GetAutomationId(item) == id)!;
         TestSwitchInteraction(window, viewModel);
         TestTabTransitions(window, viewModel);
-        viewModel.Navigate.Execute("Run");
+        viewModel.Navigate.Execute("Debug");
+        viewModel.DebugTab = 1;
         window.UpdateLayout();
         var safeModeSwitch = FindCheck("SafeMode");
         Check(Equals(safeModeSwitch.Content, "安全模式") && safeModeSwitch.IsChecked == viewModel.SafeMode,
-            "safe mode is a switch on the Run page");
+            "safe mode is a switch in log cleanup settings");
         var originalSafeMode = viewModel.SafeMode;
         safeModeSwitch.SetCurrentValue(ToggleButton.IsCheckedProperty, !originalSafeMode);
-        Check(viewModel.SafeMode != originalSafeMode, "the Run-page switch updates safe mode");
+        Check(viewModel.SafeMode != originalSafeMode, "the log-settings switch updates safe mode");
         safeModeSwitch.SetCurrentValue(ToggleButton.IsCheckedProperty, originalSafeMode);
         viewModel.Navigate.Execute("Fishing");
         viewModel.FishingTab = 0;

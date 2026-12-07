@@ -1,12 +1,17 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Threading;
 using XXB.Desktop.Updates;
+using XXB.Desktop.Views;
 
 namespace XXB.Desktop.ViewModels;
 
 internal sealed partial class WorkbenchViewModel
 {
+    private static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromMinutes(30);
+    private readonly HashSet<string> automaticallyPromptedVersions = new(StringComparer.Ordinal);
     private UpdateService? updateService;
+    private DispatcherTimer? updateCheckTimer;
     private bool updateBusy;
     private string updateStatus = "自动更新仅适用于便携版。";
     private string updateReleaseNotes = "";
@@ -18,42 +23,75 @@ internal sealed partial class WorkbenchViewModel
     internal void InitializeUpdates(bool enabled)
     {
         updateService = enabled ? UpdateService.CreateForPortableInstall() : null;
-        CheckForUpdates = new UiCommand(_ => _ = CheckForUpdatesAsync(), () => !updateBusy && updateService is not null);
+        CheckForUpdates = new UiCommand(_ => _ = CheckForUpdatesAsync(manual: true),
+            () => !updateBusy && updateService is not null);
 
         if (updateService is null)
-        {
             SetUpdateStatus(enabled ? "当前安装不支持自动更新。" : "自动更新仅适用于便携版。");
-            return;
-        }
-
-        SetUpdateStatus($"正在检查更新（当前版本 {updateService.CurrentVersion}）…");
-        _ = CheckForUpdatesAsync();
     }
 
-    private async Task CheckForUpdatesAsync()
+    internal void StartUpdateChecks()
+    {
+        if (updateService is null || updateCheckTimer is not null)
+            return;
+
+        updateCheckTimer = new DispatcherTimer { Interval = UpdateCheckInterval };
+        updateCheckTimer.Tick += (_, _) => _ = CheckForUpdatesAsync(manual: false);
+        updateCheckTimer.Start();
+        _ = CheckForUpdatesAsync(manual: false, promptOnUpdate: true);
+    }
+
+    private async Task CheckForUpdatesAsync(bool manual, bool promptOnUpdate = false)
     {
         if (updateService is null || updateBusy)
             return;
 
         updateBusy = true;
         RefreshUpdateCommands();
-        SetUpdateReleaseNotes("");
-        SetUpdateStatus("正在检查更新…");
+        if (manual)
+        {
+            SetUpdateReleaseNotes("");
+            SetUpdateStatus("正在检查更新…");
+        }
         try
         {
             var result = await updateService.CheckAsync();
+            if (result.Update is not { } update)
+            {
+                SetUpdateReleaseNotes("");
+                SetUpdateStatus(result.SourceWarning ??
+                    $"已是最新版本（{result.CurrentVersion}）。");
+                return;
+            }
+
             SetUpdateReleaseNotes(result.ReleaseNotes is { Length: > 0 } notes
                 ? notes
-                : result.Update is null ? "" : "此版本没有可用的发行说明。");
-            SetUpdateStatus(result.Update is null
-                ? $"已是最新版本（{result.CurrentVersion}）。"
-                : $"发现新版本 {result.Update.Version}，正在自动下载并安装。");
-            if (result.Update is { } update)
-                await DownloadAndApplyUpdateAsync(update);
+                : "此版本没有可用的发行说明。");
+            SetUpdateStatus(result.SourceWarning is { Length: > 0 } warning
+                ? $"发现新版本 {update.Version}。{warning}"
+                : $"发现新版本 {update.Version}，等待选择下载线路。");
+
+            if (manual || (promptOnUpdate && automaticallyPromptedVersions.Add(update.Version)))
+            {
+                var dialog = new UpdateAvailableDialog(update, result.SourceWarning)
+                {
+                    Owner = Application.Current?.MainWindow
+                };
+                dialog.ShowDialog();
+
+                if (dialog.SelectedSource is { } source)
+                    await DownloadAndApplyUpdateAsync(update, source);
+                else
+                    SetUpdateStatus($"已跳过版本 {update.Version}，软件可继续使用。");
+            }
+            else if (!manual)
+            {
+                SetUpdateStatus($"发现新版本 {update.Version}，可在设置页手动检查并选择更新。");
+            }
         }
         catch (Exception error)
         {
-            SetUpdateStatus($"检查更新失败：{error.Message}");
+            SetUpdateStatus($"检查更新失败：{error.GetBaseException().Message}");
         }
         finally
         {
@@ -62,22 +100,25 @@ internal sealed partial class WorkbenchViewModel
         }
     }
 
-    private async Task DownloadAndApplyUpdateAsync(UpdateService.AvailableUpdate update)
+    private async Task DownloadAndApplyUpdateAsync(
+        UpdateService.AvailableUpdate update,
+        UpdateService.UpdateDownloadSource source)
     {
         try
         {
             if (updateService is null)
                 return;
 
+            var sourceName = source == UpdateService.UpdateDownloadSource.GitCode ? "GitCode 主线路" : "GitHub 备用线路";
             var progress = new Progress<UpdateService.UpdateDownloadProgress>(value =>
             {
                 var percent = value.TotalBytes is > 0
                     ? $" {Math.Clamp(value.BytesDownloaded * 100d / value.TotalBytes.Value, 0, 100):0}%"
                     : "";
-                SetUpdateStatus($"正在下载 {value.AssetName}{percent}");
+                SetUpdateStatus($"正在从 {sourceName} 下载 {value.AssetName}{percent}");
             });
-            SetUpdateStatus("正在准备更新…");
-            var downloaded = await updateService.DownloadAsync(update, progress);
+            SetUpdateStatus($"正在准备从 {sourceName} 更新…");
+            var downloaded = await updateService.DownloadAsync(update, source, progress);
             if (downloaded.FallbackMessage is { } fallback)
                 SetUpdateStatus(fallback);
 
@@ -87,11 +128,9 @@ internal sealed partial class WorkbenchViewModel
         }
         catch (Exception error)
         {
-            updateBusy = false;
-            SetUpdateStatus($"更新失败：{error.Message}");
-            MessageBox.Show(Application.Current.MainWindow, error.Message,
+            SetUpdateStatus($"更新失败：{error.GetBaseException().Message}");
+            MessageBox.Show(Application.Current.MainWindow, error.GetBaseException().Message,
                 "XXB 更新失败", MessageBoxButton.OK, MessageBoxImage.Error);
-            RefreshUpdateCommands();
         }
     }
 
