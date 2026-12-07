@@ -1,0 +1,80 @@
+name: GitCode API probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - name: Probe release API
+        shell: pwsh
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $headers = @{
+            Authorization = "Bearer $env:GITCODE_TOKEN"
+            Accept = 'application/json'
+            'User-Agent' = 'XXB-release-workflow'
+          }
+          $apiBase = 'https://api.gitcode.com/api/v5/repos/MYWENT/XXB/releases'
+          $webBase = 'https://gitcode.com/api/v5/repos/MYWENT/XXB/releases'
+          $encodedToken = [Uri]::EscapeDataString($env:GITCODE_TOKEN)
+          $probes = @(
+            @{ Name = 'api-header-only'; Uri = "$apiBase/tags/v1.1.0" },
+            @{ Name = 'api-query-and-header'; Uri = "$apiBase/tags/v1.1.0?access_token=$encodedToken" },
+            @{ Name = 'web-header-only'; Uri = "$webBase/tags/v1.1.0" },
+            @{ Name = 'api-list'; Uri = "${apiBase}?direction=desc&per_page=1" }
+          )
+          foreach ($probe in $probes) {
+            Write-Host "==== $($probe.Name) ===="
+            try {
+              $response = Invoke-WebRequest -Uri $probe.Uri -Headers $headers -UseBasicParsing -TimeoutSec 30
+              Write-Host "STATUS=$($response.StatusCode)"
+              $text = [string]$response.Content
+              Write-Host ('BODY=' + $text.Substring(0, [Math]::Min(500, $text.Length)))
+            }
+            catch {
+              Write-Host "TYPE=$($_.Exception.GetType().FullName)"
+              Write-Host "MSG=$($_.Exception.Message)"
+              $response = $_.Exception.Response
+              Write-Host "HAS_RESPONSE=$([bool]$response)"
+              if ($response) {
+                Write-Host "RESP_TYPE=$($response.GetType().FullName)"
+                try {
+                  Write-Host "STATUS=$([int]$response.StatusCode)"
+                  $body = if ($response -is [System.Net.Http.HttpResponseMessage]) {
+                    $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                  }
+                  elseif ($response -is [System.Net.WebResponse]) {
+                    $reader = [IO.StreamReader]::new($response.GetResponseStream())
+                    try { $reader.ReadToEnd() } finally { $reader.Dispose() }
+                  }
+                  Write-Host ('BODY=' + ([string]$body).Substring(0, [Math]::Min(500, ([string]$body).Length)))
+                }
+                catch {
+                  Write-Host "RESPONSE_READ_ERROR=$($_.Exception.Message)"
+                }
+              }
+              if ($_.ErrorDetails) {
+                Write-Host "DETAIL=$($_.ErrorDetails.Message)"
+              }
+            }
+          }
+
+          Write-Host '==== curl-header-only ===='
+          $curlBody = Join-Path $env:RUNNER_TEMP 'gitcode-curl-body.txt'
+          & curl.exe -sS -D - -o $curlBody -w "CURL_HTTP=%{http_code}`n" `
+            -H "Authorization: Bearer $env:GITCODE_TOKEN" `
+            -H 'Accept: application/json' `
+            -H 'User-Agent: XXB-release-workflow' `
+            "$apiBase/tags/v1.1.0"
+          Write-Host "CURL_EXIT=$LASTEXITCODE"
+          if (Test-Path -LiteralPath $curlBody) {
+            $text = Get-Content -LiteralPath $curlBody -Raw
+            Write-Host ('CURL_BODY=' + $text.Substring(0, [Math]::Min(500, $text.Length)))
+          }
