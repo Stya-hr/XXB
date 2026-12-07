@@ -127,7 +127,7 @@ foreach ($assetPath in $assetPaths) {
     }
 
     $encodedName = [Uri]::EscapeDataString($assetName)
-    $uploadUrlUri = "$releaseUploadUri?access_token=$apiToken&file_name=$encodedName"
+    $uploadUrlUri = "${releaseUploadUri}?access_token=$apiToken&file_name=$encodedName"
     $upload = $null
     $maxUploadUrlAttempts = 6
     for ($attempt = 1; $attempt -le $maxUploadUrlAttempts; $attempt++) {
@@ -220,7 +220,7 @@ foreach ($assetPath in $assetPaths) {
 }
 
 try {
-    $release = Invoke-RestMethod -Uri "$releaseByTagUri?access_token=$apiToken" -Headers $headers
+    $release = Invoke-RestMethod -Uri "${releaseByTagUri}?access_token=$apiToken" -Headers $headers
 }
 catch {
     $statusCode = 0
@@ -244,7 +244,7 @@ $payload = @{
     release_status = 'latest'
 } | ConvertTo-Json -Depth 4
 try {
-    $release = Invoke-RestMethod -Uri "$releaseUpdateUri?access_token=$apiToken" -Method Patch `
+    $release = Invoke-RestMethod -Uri "${releaseUpdateUri}?access_token=$apiToken" -Method Patch `
         -Headers $headers -ContentType 'application/json' -Body $payload
 }
 catch {
