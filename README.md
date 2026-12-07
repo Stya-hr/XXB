@@ -7,8 +7,7 @@
 
   <p>
     <a href="https://dotnet.microsoft.com/download/dotnet/10.0"><img alt="platform" src="https://img.shields.io/badge/platform-Windows-1E9BFA?logo=windows&style=flat-square"></a>
-    <a href="https://github.com/mywen35-beep/XXB/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/mywen35-beep/XXB?style=flat-square&color=1E9BFA&logo=visualstudio"></a>
-    <a href="https://github.com/mywen35-beep/XXB/downloads"><img alt="downloads" src="https://img.shields.io/github/downloads/mywen35-beep/XXB/total?style=flat-square&color=1E9BFA&logo=github"></a>
+    <a href="https://gitcode.com/MYWENT/XXB/releases/latest"><img alt="release" src="https://img.shields.io/badge/release-GitCode-1E9BFA?style=flat-square"></a>
   </p>
 
 </div>
@@ -37,7 +36,7 @@
 
 ## 下载安装
 
-软件提供[便携版zip](https://github.com/mywen35-beep/XXB/releases)，解压后即可运行 XXB.exe。
+软件提供[便携版zip](https://gitcode.com/MYWENT/XXB/releases)，解压后即可运行 XXB.exe。
 
 ## 使用教程
 
