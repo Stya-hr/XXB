@@ -128,15 +128,68 @@ foreach ($assetPath in $assetPaths) {
 
     $encodedName = [Uri]::EscapeDataString($assetName)
     $uploadUrlUri = "$releaseUploadUri?access_token=$apiToken&file_name=$encodedName"
-    try {
-        $upload = Invoke-RestMethod -Uri $uploadUrlUri -Headers $headers
-    }
-    catch {
+    $upload = $null
+    $maxUploadUrlAttempts = 6
+    for ($attempt = 1; $attempt -le $maxUploadUrlAttempts; $attempt++) {
+        $uploadResponse = $null
         $statusCode = 0
-        if ($_.Exception.Response) {
-            $statusCode = [int]$_.Exception.Response.StatusCode
+        $failureDetail = ''
+        $retryAfterValue = ''
+        try {
+            $uploadResponse = Invoke-WebRequest -Uri $uploadUrlUri -Headers $headers `
+                -SkipHttpErrorCheck
+            $statusCode = [int]$uploadResponse.StatusCode
+            if ($statusCode -ge 200 -and $statusCode -lt 300) {
+                $upload = $uploadResponse.Content | ConvertFrom-Json -ErrorAction Stop
+                break
+            }
+            $failureDetail = [string]$uploadResponse.Content
+            $retryAfterValue = [string]$uploadResponse.Headers['Retry-After']
         }
-        throw "GitCode did not provide an upload URL for $assetName (HTTP $statusCode)."
+        catch {
+            $failureDetail = $_.Exception.Message
+            $response = $_.Exception.Response
+            if ($response -is [System.Net.Http.HttpResponseMessage]) {
+                $statusCode = [int]$response.StatusCode
+                $retryAfterValue = [string]$response.Headers.RetryAfter
+                if ($response.Content) {
+                    $failureDetail = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                }
+            }
+            elseif ($null -ne $response -and $null -ne $response.StatusCode) {
+                $statusCode = [int]$response.StatusCode
+            }
+        }
+
+        $failureDetail = $failureDetail.Replace($env:GITCODE_TOKEN, '[redacted]')
+        $failureDetail = $failureDetail.Replace($apiToken, '[redacted]')
+        $failureDetail = $failureDetail -replace '(?i)(access_token=)[^&\s"]+', '$1[redacted]'
+        if ($failureDetail.Length -gt 500) {
+            $failureDetail = $failureDetail.Substring(0, 500)
+        }
+        $retryableStatusCodes = @(0, 408, 429, 500, 502, 503, 504)
+        if ($statusCode -notin $retryableStatusCodes -or $attempt -eq $maxUploadUrlAttempts) {
+            $detail = if ([string]::IsNullOrWhiteSpace($failureDetail)) { '' } else { ": $failureDetail" }
+            throw "GitCode did not provide an upload URL for $assetName (HTTP $statusCode)$detail."
+        }
+
+        $delaySeconds = [int][Math]::Min(60, [Math]::Pow(2, $attempt + 1))
+        $retryAfterSeconds = 0
+        if ([int]::TryParse($retryAfterValue, [ref]$retryAfterSeconds)) {
+            $delaySeconds = [int][Math]::Min(300, [Math]::Max(1, $retryAfterSeconds))
+        }
+        else {
+            $retryAfterDate = [DateTimeOffset]::MinValue
+            if ([DateTimeOffset]::TryParse($retryAfterValue, [ref]$retryAfterDate)) {
+                $remainingSeconds = [Math]::Ceiling(($retryAfterDate - [DateTimeOffset]::UtcNow).TotalSeconds)
+                if ($remainingSeconds -gt 0) {
+                    $delaySeconds = [int][Math]::Min(300, $remainingSeconds)
+                }
+            }
+        }
+
+        Write-Warning "GitCode upload URL request for $assetName returned HTTP $statusCode; retrying in $delaySeconds seconds (attempt $attempt of $maxUploadUrlAttempts)."
+        Start-Sleep -Seconds $delaySeconds
     }
     if ([string]::IsNullOrWhiteSpace($upload.url)) {
         throw "GitCode returned an empty upload URL for $assetName."
