@@ -88,6 +88,26 @@
                             </Grid>
                         </Border>
                         <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="12,14">
+                            <Grid AutomationProperties.AutomationId="SettingsUpdates">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="100" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="软件更新" Style="{StaticResource SectionTitle}"
+                                           VerticalAlignment="Top" Margin="0,1,12,0" />
+                                <StackPanel Grid.Column="1">
+                                    <TextBlock Text="{Binding UpdateStatus}" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="UpdateStatus" />
+                                    <TextBlock Text="{Binding UpdateReleaseNotes}" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource Muted}" Margin="0,6,0,0"
+                                               AutomationProperties.AutomationId="UpdateReleaseNotes" />
+                                    <Button Content="检查更新" HorizontalAlignment="Left" Margin="0,8,0,0"
+                                            Command="{Binding CheckForUpdates}"
+                                            AutomationProperties.AutomationId="CheckForUpdates" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                        <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="12,14">
                             <Grid AutomationProperties.AutomationId="SettingsAbout">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="100" />

@@ -6,10 +6,6 @@ internal enum YoloModelKind { Fish, WhiteLine, Coastline }
 
 internal sealed class YoloModelCatalog(string assetsDirectory)
 {
-    internal const string FishDefault = "fish_n_640.onnx";
-    internal const string LakeFishDefault = "fish_n_640.onnx";
-    internal const string WhiteLineDefault = "baixian_n_960.onnx";
-    internal const string CoastlineDefault = "haiyang_n_960.onnx";
     public static YoloModelCatalog Application { get; } = new(Path.Combine(AppContext.BaseDirectory, "assets"));
 
     public string[] List(YoloModelKind kind)
@@ -36,13 +32,8 @@ internal sealed class YoloModelCatalog(string assetsDirectory)
             return null;
 
         var name = string.IsNullOrEmpty(configured) ? null : Path.GetFileName(configured);
-        if (name is not null)
-        {
-            if (Find(installed, name) is { } exact)
-                return exact;
-            if (Replacement(kind, name) is { } replacement && Find(installed, replacement) is { } renamed)
-                return renamed;
-        }
+        if (name is not null && Find(installed, name) is { } exact)
+            return exact;
 
         // 没有配置或配置的文件已不存在时，统一使用目录中排序最靠前的模型。
         return First(installed);
@@ -84,16 +75,6 @@ internal sealed class YoloModelCatalog(string assetsDirectory)
 
     private static string? Find(IReadOnlyList<string> installed, string? name) =>
         installed.FirstOrDefault(file => string.Equals(file, name, StringComparison.OrdinalIgnoreCase));
-
-    private static string? Replacement(YoloModelKind kind, string model) => (kind, model.ToLowerInvariant()) switch
-    {
-        (YoloModelKind.Fish, "best.onnx") => FishDefault,
-        (YoloModelKind.Fish, "best_640.onnx") => LakeFishDefault,
-        (YoloModelKind.Fish, "fish-cpu.onnx") => "fish_n_640.onnx",
-        (YoloModelKind.WhiteLine, "baixain.onnx") => WhiteLineDefault,
-        (YoloModelKind.Coastline, "haiyang.onnx") => CoastlineDefault,
-        _ => null
-    };
 
     private static string Folder(YoloModelKind kind) => kind switch
     {

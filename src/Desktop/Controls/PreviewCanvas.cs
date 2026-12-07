@@ -414,6 +414,11 @@ public sealed class PreviewCanvas : FrameworkElement
         return schools;
     }
 
+    // 码头必须和沙滩、木栈道拉开色相，否则半透明叠加后两者混成一片黄，看不出码头在哪。
+    private static readonly Color DockMaskColor = Color.FromRgb(255, 0, 110);
+    private static readonly Color BeachMaskColor = Color.FromRgb(255, 214, 92);
+    private static readonly Color SeaMaskColor = Color.FromRgb(0, 176, 255);
+
     private static BitmapSource CreateMask(PatrolMask mask)
     {
         var colors = new byte[mask.Pixels.Length * 4];
@@ -422,13 +427,16 @@ public sealed class PreviewCanvas : FrameworkElement
             var value = mask.Pixels[i];
             if (value == 0)
                 continue;
-            var color = mask.Coastline
-                ? (value & 4) != 0 ? Colors.Orange : (value & 2) != 0 ? Colors.Gold : Colors.DeepSkyBlue
-                : Colors.LimeGreen;
+            // 三类用不同透明度：沙滩压淡避免糊屏，海洋居中，码头加重保证一眼可见。
+            var (color, alpha) = mask.Coastline
+                ? (value & 4) != 0 ? (DockMaskColor, (byte)170)
+                    : (value & 2) != 0 ? (BeachMaskColor, (byte)70)
+                    : (SeaMaskColor, (byte)95)
+                : (Colors.LimeGreen, (byte)85);
             colors[i * 4] = color.B;
             colors[i * 4 + 1] = color.G;
             colors[i * 4 + 2] = color.R;
-            colors[i * 4 + 3] = 85;
+            colors[i * 4 + 3] = alpha;
         }
         var bitmap = BitmapSource.Create(mask.Width, mask.Pixels.Length / mask.Width, 96, 96, PixelFormats.Bgra32, null,
             colors, mask.Width * 4);

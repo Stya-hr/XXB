@@ -18,9 +18,22 @@ public sealed class FishingCycle(FishingOptions? settings = null)
 {
     private const int InitialDown = 750;
     private const int LostGraceMilliseconds = 1000;
+    /// <summary>确认目标所需的观察跨度；低帧率下也能凑齐样本，替代原先「≥5 帧」的绝对帧数门槛。</summary>
+    private const int ConfirmSpanMilliseconds = 400;
+    /// <summary>确认目标时允许的命中点漂移上限（px）；超过视为在两条鱼/误检之间跳动。</summary>
+    private const double ConfirmPointTolerance = 150;
+    /// <summary>巡线停手窗口与命中率的合法范围，供参数页复用。</summary>
+    public const int MinimumSightingWindowMilliseconds = 200;
+    public const int MaximumSightingWindowMilliseconds = 5000;
+    public const int MinimumSightingHitPercent = 5;
     private readonly FishingOptions options = settings ?? new();
     private readonly CastMotionOptions cast = settings?.CastMotion ?? new();
-    private readonly Queue<(TimeSpan Time, bool Seen)> detections = new();
+    private readonly int sightingWindowMilliseconds = Math.Clamp(
+        (settings?.Find ?? new()).SightingWindowMilliseconds,
+        MinimumSightingWindowMilliseconds, MaximumSightingWindowMilliseconds);
+    private readonly int sightingHitPercent = Math.Clamp(
+        (settings?.Find ?? new()).SightingHitPercent, MinimumSightingHitPercent, 100);
+    private readonly Queue<(TimeSpan Time, bool Seen, double X, double Y)> detections = new();
     private TimeSpan entered;
     private TimeSpan? readySince;
     private TimeSpan? fishLostSince;
@@ -40,6 +53,85 @@ public sealed class FishingCycle(FishingOptions? settings = null)
     public int SearchWindowSamples => detections.Count;
     /// <summary>Search 阶段 1 秒滑动窗口内检出目标的帧数（只读，供日志诊断）。</summary>
     public int SearchWindowHits => detections.Count(sample => sample.Seen);
+    /// <summary>1 秒窗口内命中点的最大偏移（px，只读，供日志诊断）。</summary>
+    public double SearchHitSpread
+    {
+        get
+        {
+            var hits = detections.Where(sample => sample.Seen).ToList();
+            if (hits.Count < 2)
+                return 0;
+            return Math.Max(hits.Max(sample => sample.X) - hits.Min(sample => sample.X),
+                hits.Max(sample => sample.Y) - hits.Min(sample => sample.Y));
+        }
+    }
+
+    /// <summary>1 秒窗口内最早样本到当前的跨度（只读，供日志诊断）。</summary>
+    public TimeSpan SearchWindowSpan(TimeSpan now) =>
+        detections.Count == 0 ? TimeSpan.Zero : now - detections.Peek().Time;
+
+    /// <summary>
+    /// 寻路中是否已"看到鱼"：最近 N 毫秒窗口内命中率达标，不要求连续命中。
+    /// N 与命中率来自参数页「停巡线窗口 / 停巡线命中率」。窗口滑出后自动恢复巡线；
+    /// 样本不足 2 帧时不停，避免单帧误检。
+    /// </summary>
+    public bool HasRecentFishHit(TimeSpan now)
+    {
+        var samples = 0;
+        var hits = 0;
+        var window = TimeSpan.FromMilliseconds(sightingWindowMilliseconds);
+        foreach (var sample in detections)
+        {
+            if (now - sample.Time > window)
+                continue;
+
+            samples++;
+            if (sample.Seen)
+                hits++;
+        }
+
+        return samples >= 2 && hits * 100 >= samples * sightingHitPercent;
+    }
+
+    /// <summary>
+    /// 是否已确认目标：观察跨度 ≥400ms、≥2 帧命中、命中率 ≥50%，且命中点不跳。
+    /// 时间制判据在 3Hz 低帧率下同样成立，原先「≥5 帧」在低帧率下永远凑不齐。
+    /// </summary>
+    public bool IsFishConfirmed(TimeSpan now)
+    {
+        var samples = 0;
+        var hits = 0;
+        var firstSample = now;
+        var minX = double.PositiveInfinity;
+        var maxX = double.NegativeInfinity;
+        var minY = double.PositiveInfinity;
+        var maxY = double.NegativeInfinity;
+
+        foreach (var sample in detections)
+        {
+            if (now - sample.Time > TimeSpan.FromSeconds(1))
+                continue;
+
+            if (samples++ == 0)
+                firstSample = sample.Time;
+            if (!sample.Seen)
+                continue;
+
+            hits++;
+            minX = Math.Min(minX, sample.X);
+            maxX = Math.Max(maxX, sample.X);
+            minY = Math.Min(minY, sample.Y);
+            maxY = Math.Max(maxY, sample.Y);
+        }
+
+        if (samples < 2 ||
+            now - firstSample < TimeSpan.FromMilliseconds(ConfirmSpanMilliseconds) ||
+            hits < 2 ||
+            hits * 2 < samples)
+            return false;
+
+        return Math.Max(maxX - minX, maxY - minY) <= ConfirmPointTolerance;
+    }
 
     public bool IsAtDragArrival(FishingPoint target, FishingPoint? bobber)
     {
@@ -47,19 +139,6 @@ public sealed class FishingCycle(FishingOptions? settings = null)
             return false;
         var (dx, dy) = DragOffset(target, current);
         return Math.Sqrt(dx * dx + dy * dy) < cast.Arrival;
-    }
-
-    public bool IsReadyToCast(FishingPoint? fish, TimeSpan now)
-    {
-        if (Stage != FishingStage.Align || !options.Cast || !centerAligned || fish is not { } target)
-            return false;
-
-        var position = target.X / 19.2;
-        if (!(position >= options.LeftStart && position <= options.LeftEnd ||
-              position >= options.RightStart && position <= options.RightEnd))
-            return false;
-
-        return now - (readySince ?? now) >= TimeSpan.FromSeconds(options.RangeDwell);
     }
 
     private static (double X, double Y) DragOffset(FishingPoint target, FishingPoint bobber) =>
@@ -81,11 +160,11 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                 }
                 if (!options.AutoFind)
                     return [];
-                detections.Enqueue((now, frame.Fish.HasValue));
+                detections.Enqueue((now, frame.Fish.HasValue,
+                    frame.Fish?.X ?? double.NaN, frame.Fish?.Y ?? double.NaN));
                 while (detections.Count > 0 && now - detections.Peek().Time > TimeSpan.FromSeconds(1))
                     detections.Dequeue();
-                if (detections.Count >= 5 && frame.Fish.HasValue &&
-                    detections.Count(sample => sample.Seen) * 2 >= detections.Count)
+                if (frame.Fish.HasValue && IsFishConfirmed(now))
                 {
                     Enter(FishingStage.Align, now, FishingTransitionReason.FishLocated);
                     return [new(ActionKind.Move, 0, InitialDown)];

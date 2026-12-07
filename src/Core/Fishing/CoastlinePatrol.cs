@@ -275,11 +275,14 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
 {
     private static readonly TimeSpan AutoReverseWindow = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan AutoReverseCooldown = TimeSpan.FromSeconds(5);
+    // 自动换向模式的绕码头节奏固定为 S 1.0s → A/D 2.0s → W 3.0s，三段走完立刻回到海岸巡线，不再等冷却。
+    private static readonly TimeSpan AutoDockBack = TimeSpan.FromMilliseconds(1000);
+    private static readonly TimeSpan AutoDockSide = TimeSpan.FromMilliseconds(2000);
+    private static readonly TimeSpan AutoDockForward = TimeSpan.FromMilliseconds(3000);
     private readonly Queue<(TimeSpan Time, bool Hit)> autoReverseSamples = [];
     private TimeSpan? dockSince;
     private TimeSpan? unresolvedSince;
     private TimeSpan? previousUpdate;
-    private TimeSpan? recoveryUntil;
     private TimeSpan autoReverseCooldownUntil;
     private string? unresolvedPhase;
     private CoastlineDirection activeDirection = options.Direction == CoastlineDirection.Auto
@@ -287,7 +290,6 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         : options.Direction;
     private int dockHits;
     private int ready;
-    private int recoveries;
     private int turnDirection = -1;
     private bool steering;
     private bool autoReverseLatched;
@@ -300,9 +302,8 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         dockSince = null;
         unresolvedSince = null;
         previousUpdate = null;
-        recoveryUntil = null;
         unresolvedPhase = null;
-        dockHits = ready = recoveries = 0;
+        dockHits = ready = 0;
         turnDirection = -1;
         steering = false;
         heading = null;
@@ -339,14 +340,20 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         {
             if (stuck)
                 return new(MovementKeys.None, 0, "绕行码头时人物卡住", Stop: true);
+            // 自动换向模式用固定节奏（S 1.0s → A/D 2.0s → W 3.0s，无冷却）；手动左/右巡线仍读界面上的码头动作参数。
+            var autoDock = options.Direction == CoastlineDirection.Auto;
+            var backSeconds = autoDock ? AutoDockBack.TotalSeconds : options.DockBack;
+            var sideSeconds = autoDock ? AutoDockSide.TotalSeconds : options.DockRight;
+            var forwardSeconds = autoDock ? AutoDockForward.TotalSeconds : options.DockForward;
+            var cooldownSeconds = autoDock ? 0 : options.DockCooldown;
             var elapsed = (now - start).TotalSeconds;
-            if (elapsed < options.DockBack)
+            if (elapsed < backSeconds)
                 return new(MovementKeys.Back, 0, "绕行码头：后退");
-            if (elapsed < options.DockBack + options.DockRight)
+            if (elapsed < backSeconds + sideSeconds)
                 return new(sideKey, 0, $"绕行码头：{sideLabel}");
-            if (elapsed < options.DockBack + options.DockRight + options.DockForward)
+            if (elapsed < backSeconds + sideSeconds + forwardSeconds)
                 return new(MovementKeys.Forward, 0, "绕行码头：前进");
-            if (elapsed < options.DockBack + options.DockRight + options.DockForward + options.DockCooldown)
+            if (elapsed < backSeconds + sideSeconds + forwardSeconds + cooldownSeconds)
                 return new(MovementKeys.None, 0, "绕行码头：等待");
             dockSince = null;
             dockHits = ready = 0;
@@ -356,19 +363,6 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
                 return ReverseDirection(now);
             }
         }
-        if (recoveryUntil is { } until)
-        {
-            if (!sample.BackClear && !safeMode)
-                return new(MovementKeys.None, 0, "脱困的后退通道受阻", Stop: true);
-            if (now < until && !safeMode)
-                return new(MovementKeys.Back, 0, "后退脱困", HoldMilliseconds: (int)Math.Ceiling((until - now).TotalMilliseconds));
-            recoveryUntil = null;
-            heading = null;
-            ready = 0;
-            return new(MovementKeys.None, 0, "重新确认海岸");
-        }
-        if (sample.Motion == CoastlineMotionState.Moving)
-            recoveries = 0;
         if (dockInLane)
         {
             if (++dockHits >= options.DockConfirm)
@@ -410,16 +404,6 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         }
         if (++ready < 3)
             return new(MovementKeys.None, correction, "确认海岸方向");
-        if (!sample.Footing)
-            return Wait("等待可走沙滩", 0, 1);
-        if (stuck)
-        {
-            if (!sample.BackClear || recoveries >= 2)
-                return new(MovementKeys.None, 0, "人物卡住且无法安全脱困", Stop: true);
-            recoveries++;
-            recoveryUntil = now + TimeSpan.FromSeconds(.35);
-            return new(MovementKeys.Back, 0, "后退脱困", HoldMilliseconds: 350);
-        }
         var distanceCorrection = sample.Gap switch
         {
             { } gap when gap < options.ShoreGap - 35 => MovementKeys.Back,
@@ -437,8 +421,6 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             MovementKeys.Forward when sample.ForwardClear => MovementKeys.Forward,
             _ => MovementKeys.None
         };
-        if (move == MovementKeys.None)
-            return Wait("等待可走线路", correction, 3);
         unresolvedSince = null;
         return new(move, correction, "沿海岸巡逻");
 

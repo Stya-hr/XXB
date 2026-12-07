@@ -17,18 +17,6 @@ using WpfRect = System.Windows.Rect;
 
 internal static partial class Program
 {
-    private static void TestFishingTabOcrWithoutReel()
-    {
-        var screenshotPath = Path.Combine(AppContext.BaseDirectory, "TestAssets", "fishing-tool-tab.png");
-        var ocrDirectory = Path.Combine(AppContext.BaseDirectory, "assets", "ocr");
-        var frame = ReadCapture(screenshotPath, 1);
-        using var vision = new FishingVision(Path.Combine(AppContext.BaseDirectory, "assets", "templates"),
-            reelEnabled: false, ocrDirectory: ocrDirectory, tabDetectionEnabled: true);
-        Check(vision.DetectTool(frame),
-            "AutoFind-only vision recognizes Tab without enabling reel detection");
-        Console.WriteLine("PASS fishing Tab OCR with Reel disabled");
-    }
-
     private static void TestFishingImageSearch()
     {
         var root = Path.Combine(AppContext.BaseDirectory, "image-search-" + Guid.NewGuid().ToString("N"));

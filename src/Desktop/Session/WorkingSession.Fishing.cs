@@ -27,8 +27,7 @@ internal sealed partial class WorkingSession
         using var vision = options.Reel || options.Stamina || options.AutoFind
             ? new FishingVision(Path.Combine(AppContext.BaseDirectory, "assets", "templates"),
                 options.ReelVision, options.Reel, store.DataDirectory,
-                Path.Combine(AppContext.BaseDirectory, "assets", "ocr"),
-                tabDetectionEnabled: options.AutoFind)
+                Path.Combine(AppContext.BaseDirectory, "assets", "ocr"))
             : null;
         var useCoast = options.PatrolMethod == PatrolMethod.Coastline;
         var coastOptions = options.Coastline ?? new();
@@ -39,16 +38,14 @@ internal sealed partial class WorkingSession
         (nint Window, uint ProcessId) castWindow = default;
         var lineOptions = options.WhiteLine ?? new();
         var findOptions = options.Find ?? new();
+        using var detector = new FishingDetectionLoop(capture, fish, line, vision, coastMotion,
+            lineOptions, coastOptions, useCoast, cancellationToken);
+        string? lastModelError = null;
         WhiteLinePatrol? patrol = null;
         CoastlinePatrol? coast = null;
         var coastPatrolActive = false;
         CoastlineDecision previousCoastAction = default;
         var clock = Stopwatch.StartNew();
-        var tabGate = new FishingTabGate();
-        var tabGateArmed = options.AutoFind && options.Cast;
-        var tabGateClickPending = false;
-        var lastTabGateResult = (FishingTabGateResult?)null;
-        var lastTabVisible = (bool?)null;
         var lastPatrolMode = (bool?)null;
         var alignEnteredAt = TimeSpan.Zero;
         var nextAlignDiagnostic = TimeSpan.Zero;
@@ -70,34 +67,16 @@ internal sealed partial class WorkingSession
             ReelVisionOptions.MinimumRedLineClickTimingMilliseconds, ReelVisionOptions.MaximumRedLineClickTimingMilliseconds);
         var currentCaptureDelay = DefaultFishingFrameDelay;
         capture.SetFrameDelay(currentCaptureDelay);
-        void ArmTabGate()
-        {
-            tabGate.Reset();
-            tabGateArmed = options.AutoFind && options.Cast;
-            lastTabGateResult = null;
-            lastTabVisible = null;
-        }
         void ResetCycle()
         {
             cycle.Reset(clock.Elapsed);
             castTarget.Reset();
             castWindow = default;
-            ArmTabGate();
         }
         void PauseCoastPatrol()
         {
             coast?.ResetNavigation();
             coastPatrolActive = false;
-        }
-        void StopForTabGate(bool clickUnavailable = false)
-        {
-            var clickBlock = SafeMode ? "安全模式已开启" : "目标窗口未处于前台";
-            var reason = clickUnavailable
-                ? $"抛竿前未检测到右下角 Tab，{clickBlock}，无法点击左键，已停止钓鱼模块"
-                : "抛竿前连续 1 秒未检测到右下角 Tab，左键点击后等待 2 秒仍未出现，已停止钓鱼模块";
-            runLog?.SetStopReason(reason);
-            Log(LogLevel.Warning, "钓鱼", reason);
-            SetModuleRunning(ModuleId.Fishing, false);
         }
         void UpdateCaptureDelay(FishingStage stage)
         {
@@ -119,37 +98,30 @@ internal sealed partial class WorkingSession
                 var frameStage = cycle.Stage;
                 var needsFishDetection = frameStage is FishingStage.Search or FishingStage.Align or
                     FishingStage.Cast or FishingStage.Drag;
-                if (needsFishDetection && fish is not null)
-                    UpdateRoute(fish, InferenceTask.Detection);
                 var needPatrol = options.AutoPatrol && frameStage == FishingStage.Search &&
                     clock.Elapsed >= searchCooldown;
-                if (needPatrol)
-                    UpdateRoute(line, InferenceTask.LineSegmentation, useCoast ? coastOptions.Model ?? "" : null);
 
-                var snapshot = capture.Latest;
-                if (snapshot.Frame is not { } frame || frame.Sequence == sequence)
-                {
-                    if (snapshot.Frame is null)
-                    {
-                        FishingPreview = null;
-                        ReleaseFishingInput();
-                        patrol = null;
-                        PauseCoastPatrol();
-                        coastMotion?.Reset();
-                        previousCoastAction = default;
-                        ResetCycle();
-                        SetPhase(ModuleId.Fishing, snapshot.Reason ?? "等待画面");
-                    }
-                    await Task.Delay(40, cancellationToken);
-                    continue;
-                }
-                if (ShouldWaitForFishingWindow(SafeMode, FishingInput.IsForeground(frame), BackgroundReel))
+                var live = capture.Latest;
+                if (live.Frame is not { } liveFrame)
                 {
                     FishingPreview = null;
                     ReleaseFishingInput();
                     patrol = null;
                     PauseCoastPatrol();
-                    coastMotion?.Reset();
+                    detector.ResetMotion();
+                    previousCoastAction = default;
+                    ResetCycle();
+                    SetPhase(ModuleId.Fishing, live.Reason ?? "等待画面");
+                    await Task.Delay(40, cancellationToken);
+                    continue;
+                }
+                if (ShouldWaitForFishingWindow(SafeMode, FishingInput.IsForeground(liveFrame), BackgroundReel))
+                {
+                    FishingPreview = null;
+                    ReleaseFishingInput();
+                    patrol = null;
+                    PauseCoastPatrol();
+                    detector.ResetMotion();
                     previousCoastAction = default;
                     ResetCycle();
                     SetPhase(ModuleId.Fishing, "等待目标窗口回到前台");
@@ -157,7 +129,50 @@ internal sealed partial class WorkingSession
                     continue;
                 }
 
-                sequence = frame.Sequence;
+                var listen = options.Reel && frameStage == FishingStage.Search && clock.Elapsed >= nextBiteScan;
+                var patrolModeNow = needPatrol && (patrol is not null || coast is not null);
+                var showPreview = PreviewVisible;
+                var radius = patrol?.Radius ?? lineOptions.OuterRadius;
+                var confidence = GetInference(InferenceTask.Detection).Threshold / 100f;
+                detector.Submit(new FishingDetectionRequest
+                {
+                    Stage = frameStage,
+                    DetectFish = needsFishDetection && fish is not null,
+                    DetectLine = needPatrol && !useCoast && line is not null,
+                    DetectCoast = needPatrol && useCoast && line is not null,
+                    ListenForBite = listen,
+                    ShowPreview = showPreview,
+                    FishThreshold = frameStage == FishingStage.Drag
+                        ? Math.Min(confidence, DragFishDetectionThreshold)
+                        : confidence,
+                    FloatThreshold = options.FloatThreshold / 100f,
+                    AlternateFloatThreshold = options.AlternateFloatThreshold / 100f,
+                    SearchRegion = needsFishDetection && fish is not null ? findOptions.Region(patrolModeNow) : null,
+                    OverlapThreshold = findOptions.OverlapThreshold,
+                    IncludeFishCandidates = frameStage is FishingStage.Align or FishingStage.Cast or FishingStage.Drag,
+                    LineThreshold = GetInference(InferenceTask.LineSegmentation).Threshold / 100f,
+                    LineRadius = radius,
+                    SafeMode = SafeMode,
+                    PreviousCoastAction = patrolMovementUntil == 0 ? default : previousCoastAction,
+                    FishModel = GetInference(InferenceTask.Detection),
+                    LineModel = GetInference(InferenceTask.LineSegmentation),
+                });
+
+                // 咬钩阶段对时延最敏感，其余阶段放宽等待，避免检测慢时空转。
+                var waitTimeout = frameStage is FishingStage.Bite or FishingStage.Reel
+                    ? TimeSpan.FromMilliseconds(10)
+                    : TimeSpan.FromMilliseconds(30);
+                var snapshot = await detector.WaitAsync(sequence, waitTimeout, cancellationToken);
+                if (snapshot is null)
+                    continue;
+
+                sequence = snapshot.FrameSequence;
+                var frame = snapshot.Frame;
+                if (snapshot.ModelError is { } modelError && modelError != lastModelError)
+                {
+                    lastModelError = modelError;
+                    Log(LogLevel.Error, "推理", modelError);
+                }
                 if (frameStage is (FishingStage.Cast or FishingStage.Drag) &&
                     castWindow != (frame.Window, frame.ProcessId))
                 {
@@ -165,64 +180,17 @@ internal sealed partial class WorkingSession
                     ResetCycle();
                     continue;
                 }
-                var threshold = GetInference(InferenceTask.LineSegmentation).Threshold / 100f;
-                var lineModel = line.Model;
-                var radius = patrol?.Radius ?? lineOptions.OuterRadius;
-                var showPreview = PreviewVisible;
-                var patrolPreview = showPreview && needPatrol ? new PatrolPreview() : null;
-                var lineTask = needPatrol && !useCoast && lineModel is not null
-                    ? Task.Run(() => lineModel.FindWhiteLine(frame, threshold, lineOptions, radius, patrolPreview), cancellationToken)
-                    : Task.FromResult<WhiteLineSample?>(null);
-                var tracking = SafeMode ? null : coastMotion;
-                var motionTime = clock.Elapsed;
-                if (tracking is null)
-                    coastMotion?.Reset();
-                var lastAction = patrolMovementUntil == 0 ? default : previousCoastAction;
-                var coastTask = needPatrol && useCoast && lineModel is not null
-                    ? Task.Run<CoastlineObservation?>(() => lineModel.ObserveCoastline(frame, lineOptions, coastOptions,
-                        tracking, motionTime, lastAction, patrolPreview), cancellationToken)
-                    : Task.FromResult<CoastlineObservation?>(null);
-                WindowRegion? searchRegion = null;
-                Task<FishingDetections> fishTask;
-                if (!needsFishDetection || fish?.Model is not { } fishModel)
+                WindowRegion? searchRegion = snapshot.SearchRegion;
+                if (lastPatrolMode != patrolModeNow)
                 {
-                    fishTask = Task.FromResult(default(FishingDetections));
-                }
-                else
-                {
-                    var confidence = GetInference(InferenceTask.Detection).Threshold / 100f;
-                    var fishThreshold = frameStage == FishingStage.Drag
-                        ? Math.Min(confidence, DragFishDetectionThreshold)
-                        : confidence;
-                    var patrolMode = needPatrol && (patrol is not null || coast is not null);
-                    searchRegion = findOptions.Region(patrolMode);
-                    if (lastPatrolMode != patrolMode)
-                    {
-                        lastPatrolMode = patrolMode;
-                        var region = searchRegion.Value;
-                        Log(LogLevel.Normal, "钓鱼",
-                            $"鱼检测区域切换为{(patrolMode ? "寻路带" : "全屏")}｜" +
-                            $"{region.X},{region.Y} {region.Width}x{region.Height}");
-                    }
-                    fishTask = Task.Run(() => fishModel.DetectDetailed(frame, fishThreshold,
-                        options.FloatThreshold / 100f, options.AlternateFloatThreshold / 100f,
-                        showPreview, searchRegion, findOptions.OverlapThreshold,
-                        includeFishCandidates: frameStage is FishingStage.Align or FishingStage.Cast or FishingStage.Drag),
-                        cancellationToken);
-                }
-                await Task.WhenAll(lineTask, fishTask, coastTask);
-                cancellationToken.ThrowIfCancellationRequested();
-                if (capture.Latest.Frame is not { } current || current.Window != frame.Window ||
-                    current.ProcessId != frame.ProcessId)
-                {
-                    ReleaseFishingInput();
-                    coastMotion?.Reset();
-                    previousCoastAction = default;
-                    ResetCycle();
-                    continue;
+                    lastPatrolMode = patrolModeNow;
+                    var region = findOptions.Region(patrolModeNow);
+                    Log(LogLevel.Normal, "钓鱼",
+                        $"鱼检测区域切换为{(patrolModeNow ? "寻路带" : "全屏")}｜" +
+                        $"{region.X},{region.Y} {region.Width}x{region.Height}");
                 }
                 var now = clock.Elapsed;
-                var detections = fishTask.Result;
+                var detections = snapshot.Detections;
                 var floatPosition = detections.Float;
                 if (frameStage is FishingStage.Cast or FishingStage.Drag)
                 {
@@ -236,16 +204,19 @@ internal sealed partial class WorkingSession
                             $"拖漂换鱼｜原鱼 {change.PreviousScore:F2} → 新鱼 {change.NewScore:F2}｜持续领先 {change.LeadTime.TotalMilliseconds:F0} ms");
                 }
                 var fishPosition = detections.Fish;
-                if (cycle.Stage == FishingStage.Search && fishPosition.HasValue)
+                var fishSighted = cycle.HasRecentFishHit(now);
+                if (cycle.Stage == FishingStage.Search && fishSighted)
                     searchCooldown = now + searchDelay;
-                var direction = lineTask.Result;
+                var direction = snapshot.Direction;
+                var patrolPreview = snapshot.Patrol;
+                var coastObservation = snapshot.Coast;
                 if (PreviewVisible && showPreview)
-                    FishingPreview = new(frame, detections, patrolPreview, direction, coastTask.Result?.Heading,
+                    FishingPreview = new(frame, detections, patrolPreview, direction, coastObservation?.Heading,
                         radius, Environment.TickCount64, searchRegion);
-                if (needPatrol && lineModel is not null && fishPosition is null)
+                if (needPatrol && snapshot.LineReady && !fishSighted)
                 {
                     CoastlineDecision decision;
-                    if (coastTask.Result is { } observation)
+                    if (coastObservation is { } observation)
                     {
                         coast ??= new CoastlinePatrol(coastOptions);
                         coastPatrolActive = true;
@@ -272,7 +243,7 @@ internal sealed partial class WorkingSession
                         Log(LogLevel.Warning, "钓鱼", $"{decision.Phase}，已停止巡线");
                         patrol = null;
                         PauseCoastPatrol();
-                        coastMotion?.Reset();
+                        detector.ResetMotion();
                         previousCoastAction = default;
                         searchCooldown = now + TimeSpan.FromSeconds(30);
                     }
@@ -282,12 +253,12 @@ internal sealed partial class WorkingSession
                 {
                     var stopReason = !needPatrol
                         ? frameStage == FishingStage.Search ? "检测冷却中" : "已离开找鱼阶段"
-                        : lineModel is null ? "巡线模型未就绪" : "已检测到目标";
+                        : !snapshot.LineReady ? "巡线模型未就绪" : "已检测到目标";
                     Log(LogLevel.Normal, "钓鱼",
                         $"停止{(useCoast ? "海岸巡逻" : "白线巡线")}（{stopReason}）");
                     patrol = null;
                     PauseCoastPatrol();
-                    coastMotion?.Reset();
+                    detector.ResetMotion();
                     previousCoastAction = default;
                     ReleasePatrolMovement();
                 }
@@ -295,92 +266,16 @@ internal sealed partial class WorkingSession
                 var stage = cycle.Stage;
                 if (stage != FishingStage.Reel)
                     loggedNewCatchCue = null;
-                var listen = options.Reel && stage == FishingStage.Search && now >= nextBiteScan;
-                if (listen)
-                    nextBiteScan = now + TimeSpan.FromMilliseconds(150);
-                TimeSpan? biteRecognitionElapsed = null;
-                var observed = vision is null
-                    ? new FishingFrame(fishPosition, floatPosition, false, false, false)
-                    : await Task.Run(() =>
-                    {
-                        if (stage != FishingStage.Bite && !listen)
-                            return vision.Observe(frame, stage, fishPosition, floatPosition, listen);
-
-                        var startedAt = Stopwatch.GetTimestamp();
-                        var result = vision.Observe(frame, stage, fishPosition, floatPosition, listen);
-                        biteRecognitionElapsed = Stopwatch.GetElapsedTime(startedAt);
-                        return result;
-                    }, cancellationToken);
-                var biteDetectedAt = observed.Bite ? Stopwatch.GetTimestamp() : (long?)null;
+                var biteRecognitionElapsed = snapshot.BiteRecognitionElapsed;
+                // 拖漂阶段可能已重新选定目标鱼，状态机必须看到筛选后的坐标。
+                var observed = snapshot.Observation with { Fish = fishPosition, Float = floatPosition };
+                var biteDetectedAt = observed.Bite ? snapshot.CapturedAt : (long?)null;
                 cancellationToken.ThrowIfCancellationRequested();
                 if (capture.Latest.Frame is not { } active || active.Window != frame.Window || active.ProcessId != frame.ProcessId)
                 {
                     ReleaseFishingInput();
                     ResetCycle();
                     continue;
-                }
-                var tabGateBlocksCycle = false;
-                if (tabGateArmed && (tabGate.IsActive || cycle.IsReadyToCast(observed.Fish, clock.Elapsed)))
-                {
-                    var gateNow = clock.Elapsed;
-                    bool? tabVisibleForFrame = null;
-                    if (tabGate.NeedsObservation(gateNow))
-                    {
-                        tabVisibleForFrame = await Task.Run(() => vision!.DetectTool(frame), cancellationToken);
-                        if (lastTabVisible != tabVisibleForFrame)
-                        {
-                            lastTabVisible = tabVisibleForFrame;
-                            Log(LogLevel.Normal, "钓鱼",
-                                $"抛竿前 Tab 检查｜区域 {FishingVision.ToolLabelRegion.X}," +
-                                $"{FishingVision.ToolLabelRegion.Y} " +
-                                $"{FishingVision.ToolLabelRegion.Width}x{FishingVision.ToolLabelRegion.Height}｜" +
-                                $"识别为{(tabVisibleForFrame == true ? "可见" : "未出现")}");
-                        }
-                    }
-
-                    var gateResult = tabGate.Observe(tabVisibleForFrame == true, clock.Elapsed);
-                    if (lastTabGateResult != gateResult)
-                    {
-                        lastTabGateResult = gateResult;
-                        var message = gateResult switch
-                        {
-                            FishingTabGateResult.Waiting when tabGateClickPending =>
-                                "Tab 门禁：已点击左键，等待 2 秒复查（抛竿阶段暂停推进）",
-                            FishingTabGateResult.Waiting =>
-                                "Tab 门禁：等待 Tab 出现（抛竿阶段暂停推进）",
-                            FishingTabGateResult.ClickLeft =>
-                                "Tab 门禁：连续 1 秒未见 Tab，请求点击左键",
-                            FishingTabGateResult.Passed =>
-                                "Tab 门禁：通过，放行抛竿阶段",
-                            _ => "Tab 门禁：点击后 2 秒仍未出现 Tab"
-                        };
-                        Log(gateResult is FishingTabGateResult.TimedOut or FishingTabGateResult.ClickLeft
-                            ? LogLevel.Warning : LogLevel.Normal, "钓鱼", message);
-                    }
-
-                    switch (gateResult)
-                    {
-                        case FishingTabGateResult.Waiting:
-                            tabGateBlocksCycle = true;
-                            break;
-                        case FishingTabGateResult.ClickLeft:
-                            if (SafeMode || !FishingInput.IsForeground(frame))
-                            {
-                                StopForTabGate(clickUnavailable: true);
-                                cancellationToken.ThrowIfCancellationRequested();
-                            }
-                            tabGateBlocksCycle = true;
-                            tabGateClickPending = true;
-                            break;
-                        case FishingTabGateResult.Passed:
-                            tabGate.Reset();
-                            tabGateArmed = false;
-                            break;
-                        case FishingTabGateResult.TimedOut:
-                            StopForTabGate();
-                            cancellationToken.ThrowIfCancellationRequested();
-                            break;
-                    }
                 }
                 now = clock.Elapsed;
                 if (runLog is not null && runLog.ObserveRedLine(stage, observed.RedLine))
@@ -391,12 +286,8 @@ internal sealed partial class WorkingSession
                     loggedNewCatchCue = cue;
                     Log(LogLevel.Normal, "钓鱼", $"新收获对话首段匹配标记：{cue}，开始点击识别区域");
                 }
-                FishingTransition? transition = null;
-                var actions = tabGateBlocksCycle ? Array.Empty<FishingAction>() : cycle.Tick(observed, now);
-                if (!tabGateBlocksCycle)
-                    transition = cycle.LastTransition;
-                if (tabGateClickPending)
-                    actions = [.. actions, new(ActionKind.ClickLeft)];
+                var actions = cycle.Tick(observed, now);
+                var transition = cycle.LastTransition;
 
                 if (stage == FishingStage.Align && cycle.Stage == FishingStage.Cast)
                 {
@@ -423,17 +314,13 @@ internal sealed partial class WorkingSession
                 {
                     nextBiteScan = now + TimeSpan.FromSeconds(2);
                     searchCooldown = now + searchDelay;
-                    ArmTabGate();
                 }
-                if (stage == FishingStage.Cast && cycle.Stage == FishingStage.Align &&
-                    transition is { Reason: FishingTransitionReason.FloatTimeout })
-                    ArmTabGate();
                 if (stage == FishingStage.Search && cycle.Stage == FishingStage.Reel)
                 {
                     ReleasePatrolMovement();
                     patrol = null;
                     PauseCoastPatrol();
-                    coastMotion?.Reset();
+                    detector.ResetMotion();
                     previousCoastAction = default;
                 }
                 isReeling = cycle.Stage is FishingStage.Bite or FishingStage.Reel;
@@ -466,16 +353,12 @@ internal sealed partial class WorkingSession
                             (sample.X / 19.2 >= options.LeftStart && sample.X / 19.2 <= options.LeftEnd ||
                              sample.X / 19.2 >= options.RightStart && sample.X / 19.2 <= options.RightEnd);
                         var stalled = now - alignEnteredAt;
-                        var gate = tabGateArmed
-                            ? tabGate.IsActive ? "进行中" : "待触发"
-                            : "未启用";
                         Log(stalled > TimeSpan.FromSeconds(3) ? LogLevel.Warning : LogLevel.Normal, "钓鱼",
                             $"调整视角｜停留 {stalled.TotalSeconds:F1}s｜" +
                             $"鱼 {(target is { } found ? $"x={found.X:F0} 位置={percent:F1}%" : "未检出")}｜" +
                             $"到位区间 {options.LeftStart}-{options.LeftEnd}/{options.RightStart}-{options.RightEnd}｜" +
                             $"居中={(cycle.IsCentered ? "是" : "否")} 区间内={(inRange ? "是" : "否")}｜" +
-                            $"到位计时 {(cycle.AlignmentReadySince is { } ready ? $"{(now - ready).TotalMilliseconds:F0}ms" : "无")}｜" +
-                            $"Tab门禁 {gate}");
+                            $"到位计时 {(cycle.AlignmentReadySince is { } ready ? $"{(now - ready).TotalMilliseconds:F0}ms" : "无")}");
                     }
                 }
                 else
@@ -490,18 +373,30 @@ internal sealed partial class WorkingSession
                         var samples = cycle.SearchWindowSamples;
                         var hits = cycle.SearchWindowHits;
                         var hitRate = samples == 0 ? 0 : hits * 100 / samples;
+                        var span = cycle.SearchWindowSpan(now);
+                        var spread = cycle.SearchHitSpread;
+                        var find = options.Find ?? new();
                         var blocking = observed.Fish is null
                             ? "当前帧无目标"
-                            : samples < 5
-                                ? $"窗口仅 {samples} 帧，需≥5"
+                            : hits < 2
+                                ? $"命中 {hits} 帧，需≥2"
                                 : hits * 2 < samples
                                     ? $"命中率 {hitRate}%，需≥50%"
-                                    : "条件已满足";
+                                    : span < TimeSpan.FromMilliseconds(400)
+                                        ? $"观察 {span.TotalMilliseconds:F0}ms，需≥400ms"
+                                        : spread > 150
+                                            ? $"命中点跳动 {spread:F0}px，需≤150px"
+                                            : "条件已满足";
+                        var patrolState = patrol is not null || coastPatrolActive ? "进行中" : "未启用";
+                        var sighting = fishSighted
+                            ? "已看到鱼(停巡线)"
+                            : $"命中率 {hitRate}%，停巡线需≥{find.SightingHitPercent}%";
                         Log(LogLevel.Normal, "钓鱼",
                             $"找鱼｜检测区 {area}｜" +
                             $"目标 {(observed.Fish is { } seed ? $"x={seed.X:F0} y={seed.Y:F0}" : "未检出")}｜" +
-                            $"1秒窗口 {samples}帧/{hits}中({hitRate}%)｜{blocking}｜" +
-                            $"巡线 {(patrol is not null || coastPatrolActive ? "进行中" : "未启用")}");
+                            $"{find.SightingWindowMilliseconds}ms窗口 {samples}帧/{hits}中({hitRate}%) " +
+                            $"跨度{span.TotalMilliseconds:F0}ms 跳动{spread:F0}px｜{blocking}｜" +
+                            $"巡线 {patrolState}｜{sighting}");
                     }
                 }
                 // 红线消失后重置循环，下次红线出现时重新从“松手等 interval”开始。
@@ -511,11 +406,6 @@ internal sealed partial class WorkingSession
                 {
                     if (action.Kind == ActionKind.ClickLeft)
                     {
-                        if (tabGateClickPending && (SafeMode || !FishingInput.IsForeground(frame)))
-                        {
-                            StopForTabGate(clickUnavailable: true);
-                            cancellationToken.ThrowIfCancellationRequested();
-                        }
                         if (action.ReelOnly)
                         {
                             // 红线循环：出现后先松手等 interval，再按下 hold，松开后重新等 interval。
@@ -538,28 +428,15 @@ internal sealed partial class WorkingSession
                             cancellationToken.ThrowIfCancellationRequested();
                             if (capture.Latest.Frame is not { } clickFrame || clickFrame.Window != frame.Window ||
                                 clickFrame.ProcessId != frame.ProcessId)
-                            {
-                                if (tabGateClickPending)
-                                    tabGate.CancelClickRequest();
                                 break;
-                            }
                             input.Apply(frame, action with { Kind = ActionKind.PressLeft }, SafeMode, BackgroundReel);
                             clickAttempted = true;
-                            var holdMilliseconds = tabGateClickPending ? 50 : redLineClickHoldMilliseconds;
-                            try { await Task.Delay(holdMilliseconds, cancellationToken); }
+                            try { await Task.Delay(redLineClickHoldMilliseconds, cancellationToken); }
                             finally { input.ReleaseMouse(); }
                         }
                         // 从这一组松开的那一刻起，重新等待 interval 才允许下一次按下。
                         if (action.ReelOnly && clickAttempted)
                             redLineAllowedAt = clock.Elapsed + TimeSpan.FromMilliseconds(redLineClickIntervalMilliseconds);
-                        if (tabGateClickPending)
-                        {
-                            if (clickAttempted)
-                                tabGate.MarkClickPerformed(clock.Elapsed);
-                            else
-                                tabGate.CancelClickRequest();
-                            tabGateClickPending = false;
-                        }
                     }
                     else if (action.Kind == ActionKind.ClickNewCatchRegion)
                     {
@@ -653,11 +530,6 @@ internal sealed partial class WorkingSession
     internal sealed class FishingRunLog
     {
         private bool redLineDetected;
-        private string? stopReason;
-
-        public bool HasStopReason => stopReason is not null;
-
-        public void SetStopReason(string reason) => stopReason = reason;
 
         public bool ObserveRedLine(FishingStage stage, bool detected)
         {
@@ -667,25 +539,7 @@ internal sealed partial class WorkingSession
             return shouldLog;
         }
 
-        public string Summary(string result) => stopReason ?? result;
-    }
-
-    private void UpdateRoute(YoloRoute route, InferenceTask task, string? modelOverride = null)
-    {
-        var wanted = GetInference(task);
-        var effective = modelOverride is null ? wanted : wanted with { Model = modelOverride };
-        var taskName = task == InferenceTask.Detection ? "找鱼检测" : modelOverride is null ? "白线分割" : "海岸环行";
-        var before = route.Current;
-        if (route.Poll(effective) is not { } error)
-        {
-            if (before is not null && route.Current is { } active && active != before)
-                Log(LogLevel.Normal, "推理", $"{taskName}已切换至 {active.Backend}");
-            return;
-        }
-        if (route.Current is not { } previous)
-            throw new InvalidOperationException($"{taskName}初始化失败：{error.Message}", error);
-        SetInference(task, wanted with { Model = modelOverride is null ? previous.Model : wanted.Model, Backend = previous.Backend });
-        Log(LogLevel.Error, "推理", $"{taskName}切换失败，已保留原会话：{error.Message}");
+        public string Summary(string result) => result;
     }
 
     private void CheckFishingInput(CapturedFrame? frame)
@@ -721,7 +575,7 @@ internal sealed partial class WorkingSession
         return new(settings.Path, settings.Backend, settings.CacheDirectory, cancellationToken);
     }
 
-    private sealed class YoloRoute(WorkingSession session, YoloModelKind kind, CancellationToken cancellationToken) : IDisposable
+    internal sealed class YoloRoute(WorkingSession session, YoloModelKind kind, CancellationToken cancellationToken) : IDisposable
     {
         private Task<YoloModel>? pending;
         private (string Model, Backend Backend)? requested;

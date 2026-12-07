@@ -12,7 +12,9 @@ internal sealed partial class WorkingSession
     private static readonly WindowRegion BuiltinStaminaRegion = new(1528, 833, 27, 46);
     private static readonly WindowRegion PreviousBuiltinStaminaRegion = new(1561, 886, 41, 31);
     private const int PreviousDefaultBiteCaptureIntervalMilliseconds = 5;
-    private const int BuiltinPresetVersion = 5;
+    private const int PreviousDefaultSightingWindowMilliseconds = 1000;
+    private const int PreviousDefaultSightingHitPercent = 80;
+    internal const int BuiltinPresetVersion = 6;
     private const string ReelOnlyTemplateName = "仅识别拉线（后台）";
     private const string DefaultFishingTemplateName = ReelOnlyTemplateName;
 
@@ -27,6 +29,7 @@ internal sealed partial class WorkingSession
         {
             templates = MigrateBuiltinStaminaRegions(templates);
             templates = MigrateBuiltinBiteCaptureIntervals(templates);
+            templates = MigrateBuiltinSightingBars(templates);
             migrateTemplates = true;
         }
         var builtins = CreateBuiltinPresets(version);
@@ -78,20 +81,21 @@ internal sealed partial class WorkingSession
             Coastline = new(TargetX: 43, DockRight: 2.3, DockForward: 2.3, DockCooldown: 0,
                 TurnSpeed: 1400, MinimumTurnSpeed: 900)
         };
-        var line = Settings.Default.Line with { Model = YoloModelCatalog.WhiteLineDefault };
+        // 内置预设不绑定具体模型文件：留空由目录内容自动选择，换模型无需改代码。
+        var line = Settings.Default.Line;
         var presets = new List<FishingTemplateEntry>();
         if (version < 1)
         {
             presets.Add(new("海钓", null,
-                new(sea, Settings.Default.Fish with { Model = YoloModelCatalog.FishDefault }, line, false, KeepInferenceDevices: true)));
+                new(sea, Settings.Default.Fish, line, false, KeepInferenceDevices: true)));
             presets.Add(new("湖钓", null,
-                new(lake, Settings.Default.Fish with { Model = YoloModelCatalog.LakeFishDefault }, line, false, KeepInferenceDevices: true)));
+                new(lake, Settings.Default.Fish, line, false, KeepInferenceDevices: true)));
         }
         if (version < 2)
         {
             var reelOnly = sea with { AutoPatrol = false, AutoFind = false, Cast = false };
             presets.Add(new(ReelOnlyTemplateName, null,
-                new(reelOnly, Settings.Default.Fish with { Model = YoloModelCatalog.FishDefault }, line, true, KeepInferenceDevices: true)));
+                new(reelOnly, Settings.Default.Fish, line, true, KeepInferenceDevices: true)));
         }
         return presets.ToArray();
     }
@@ -134,6 +138,31 @@ internal sealed partial class WorkingSession
                     Options = preset.Options with
                     {
                         BiteCaptureIntervalMilliseconds = FishingOptions.DefaultBiteCaptureIntervalMilliseconds
+                    }
+                }
+            };
+        }).ToArray();
+
+    private static FishingTemplateEntry[] MigrateBuiltinSightingBars(IReadOnlyList<FishingTemplateEntry> entries) =>
+        entries.Select(item =>
+        {
+            if (item.Name is not ("海钓" or "湖钓" or ReelOnlyTemplateName) ||
+                item.Preset is not { Options.Find: { } find } preset ||
+                find.SightingWindowMilliseconds != PreviousDefaultSightingWindowMilliseconds ||
+                find.SightingHitPercent != PreviousDefaultSightingHitPercent)
+                return item;
+
+            return item with
+            {
+                Preset = preset with
+                {
+                    Options = preset.Options with
+                    {
+                        Find = find with
+                        {
+                            SightingWindowMilliseconds = FindFishOptions.DefaultSightingWindowMilliseconds,
+                            SightingHitPercent = FindFishOptions.DefaultSightingHitPercent
+                        }
                     }
                 }
             };

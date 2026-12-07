@@ -68,6 +68,20 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
                 };
                 migrateSettings = true;
             }
+            if (fishing?.Find is
+                { SightingWindowMilliseconds: PreviousDefaultSightingWindowMilliseconds,
+                    SightingHitPercent: PreviousDefaultSightingHitPercent } oldSighting)
+            {
+                fishing = fishing with
+                {
+                    Find = oldSighting with
+                    {
+                        SightingWindowMilliseconds = FindFishOptions.DefaultSightingWindowMilliseconds,
+                        SightingHitPercent = FindFishOptions.DefaultSightingHitPercent
+                    }
+                };
+                migrateSettings = true;
+            }
             settings = settings with
             {
                 Region = (settings.Region ?? DefaultOcrRegion).Normalize(),
@@ -424,8 +438,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         {
             phases[module] = "已停止";
             var summary = fishingLog?.Summary(disposed ? "应用退出" : "用户停止") ?? "已停止";
-            var level = fishingLog?.HasStopReason == true ? LogLevel.Warning : LogLevel.Normal;
-            Log(level, ModuleName(module), summary);
+            Log(LogLevel.Normal, ModuleName(module), summary);
         }
         catch (Exception error)
         {

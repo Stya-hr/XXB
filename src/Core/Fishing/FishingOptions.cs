@@ -45,8 +45,14 @@ public sealed record CastMotionOptions(int DragSpeed = 1400, int Arrival = 50, i
 
 public sealed record FindFishOptions(int WaitSeconds = 0, int OverlapThreshold = 45, int TurnSpeed = 1400)
 {
+    public const int DefaultSightingWindowMilliseconds = 800;
+    public const int DefaultSightingHitPercent = 70;
     public WindowRegion PatrolRegion { get; init; } = new(304, 211, 883, 469);
     public WindowRegion GeneralRegion { get; init; } = WindowRegion.Full;
+    /// <summary>巡线停手判据的观察窗口（ms）。</summary>
+    public int SightingWindowMilliseconds { get; init; } = DefaultSightingWindowMilliseconds;
+    /// <summary>巡线停手所需的窗口命中率（%）。不要求连续命中。</summary>
+    public int SightingHitPercent { get; init; } = DefaultSightingHitPercent;
 
     public WindowRegion Region(bool patrolling) => patrolling ? PatrolRegion : GeneralRegion;
 }
@@ -69,7 +75,7 @@ public sealed record ReelVisionOptions(int BiteThreshold = 80, int LineSegments 
     public const double MinimumRedLineSlope = 0.15;
     public const double MaximumRedLineSlope = 1.5;
 
-    public int RedLineThicknessThreshold { get; init; } = 8;
+    public int RedLineThicknessThreshold { get; init; } = 6;
     public int RedLineClickCount { get; init; } = 1;
     public int RedLineClickHoldMilliseconds { get; init; } = 50;
     public int RedLineClickIntervalMilliseconds { get; init; } = 60;

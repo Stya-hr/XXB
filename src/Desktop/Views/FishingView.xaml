@@ -663,6 +663,8 @@
                                 <ContentControl ContentTemplate="{StaticResource RegionEditor}" Content="{Binding PatrolFindRegion}" Focusable="False" />
                                 <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding FindFields[0]}" />
                                 <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding FindFields[1]}" />
+                                <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding FindFields[2]}" />
+                                <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding FindFields[3]}" />
                                 <Border Style="{StaticResource FishingDivider}" />
                                 <TextBlock Text="视角调整" Style="{StaticResource FishingHeading}" />
                                 <ContentControl ContentTemplate="{StaticResource RegionEditor}" Content="{Binding GeneralFindRegion}" Focusable="False" />

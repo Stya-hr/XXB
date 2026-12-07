@@ -221,36 +221,6 @@ internal static partial class Program
         var fishingLog = new WorkingSession.FishingRunLog();
         Check(fishingLog.Summary("正常结束") == "正常结束",
             "fishing run summaries omit total runtime");
-        var tabStopLog = new WorkingSession.FishingRunLog();
-        tabStopLog.SetStopReason("找鱼前 Tab 检查失败");
-        Check(tabStopLog.HasStopReason &&
-            tabStopLog.Summary("用户停止") == "找鱼前 Tab 检查失败",
-            "automatic Tab-gate stops replace the generic user-stop summary");
-
-        var tabGate = new FishingTabGate();
-        Check(tabGate.Observe(false, TimeSpan.Zero) == FishingTabGateResult.Waiting &&
-            tabGate.Observe(false, TimeSpan.FromMilliseconds(999)) == FishingTabGateResult.Waiting,
-            "the Tab gate waits for one continuous second before clicking");
-        Check(tabGate.Observe(true, TimeSpan.FromSeconds(1)) == FishingTabGateResult.Passed,
-            "a visible Tab clears the continuous-missing timer");
-        tabGate.Reset();
-        Check(tabGate.Observe(false, TimeSpan.Zero) == FishingTabGateResult.Waiting &&
-            tabGate.Observe(false, TimeSpan.FromSeconds(1)) == FishingTabGateResult.ClickLeft,
-            "the Tab gate requests one click after one second without Tab");
-        tabGate.MarkClickPerformed(TimeSpan.FromSeconds(1));
-        Check(!tabGate.NeedsObservation(TimeSpan.FromMilliseconds(2999)) &&
-            tabGate.Observe(true, TimeSpan.FromMilliseconds(2999)) == FishingTabGateResult.Waiting,
-            "the Tab gate waits two seconds after clicking before checking again");
-        Check(tabGate.NeedsObservation(TimeSpan.FromSeconds(3)) &&
-            tabGate.Observe(true, TimeSpan.FromSeconds(3)) == FishingTabGateResult.Passed,
-            "the Tab gate resumes when Tab is present after the post-click wait");
-        tabGate.Reset();
-        tabGate.Observe(false, TimeSpan.Zero);
-        Check(tabGate.Observe(false, TimeSpan.FromSeconds(1)) == FishingTabGateResult.ClickLeft,
-            "the Tab gate begins its stop deadline after the click");
-        tabGate.MarkClickPerformed(TimeSpan.FromSeconds(1));
-        Check(tabGate.Observe(false, TimeSpan.FromSeconds(3)) == FishingTabGateResult.TimedOut,
-            "the Tab gate times out when Tab remains absent two seconds after clicking");
 
         Check(!fishingLog.ObserveRedLine(FishingStage.Reel, false),
             "red-line absence does not produce a log event");
@@ -388,6 +358,93 @@ internal static partial class Program
             cycle.LastTransition?.Reason == FishingTransitionReason.FishLost,
             "a lost bobber without a target still rolls back to searching");
 
+        // 低帧率下的确认改用时间制：原先「≥5 帧」在 3Hz 下永远凑不齐，会停住不动
+        cycle = new FishingCycle(options with { RangeDwell = 0 });
+        Check(At(0, frame with { Fish = new(900, 400, 0) }).Length == 0 && !cycle.HasRecentFishHit(TimeSpan.Zero),
+            "a single hit neither confirms the target nor stops the patrol");
+        Check(At(.33, frame with { Fish = new(900, 400, 0) }).Length == 0 &&
+            cycle.HasRecentFishHit(TimeSpan.FromSeconds(.33)) && !cycle.IsFishConfirmed(TimeSpan.FromSeconds(.33)),
+            "two hits in the configured window clear the hit-rate bar but still wait for the 400ms confirmation span");
+        Check(At(.66, frame with { Fish = new(900, 400, 0) }).Single() == new FishingAction(ActionKind.Move, 0, 750),
+            "a 3Hz window confirms the target by elapsed time instead of a five-frame count");
+
+        // 停巡线要求窗口内命中率达标，允许不连续，但达不到就不停。
+        // 命中点故意左右跳开，让 IsFishConfirmed 因跳动超限始终不触发，从而只验证停巡线判据。
+        cycle = new FishingCycle(options with
+        {
+            RangeDwell = 0,
+            Find = options.Find with { SightingWindowMilliseconds = 1000, SightingHitPercent = 80 }
+        });
+        var miss = frame with { Fish = null };
+        var left = frame with { Fish = new(200, 400, 0) };
+        var right = frame with { Fish = new(1500, 400, 0) };
+        At(0, left);
+        At(.1, right);
+        At(.2, miss);
+        At(.3, left);
+        At(.4, miss);
+        Check(!cycle.HasRecentFishHit(TimeSpan.FromSeconds(.4)),
+            "3 hits out of 5 samples (60%) does not stop the patrol even though the misses are not consecutive");
+        At(.5, right);
+        At(.6, left);
+        At(.7, right);
+        At(.8, left);
+        Check(!cycle.HasRecentFishHit(TimeSpan.FromSeconds(.8)),
+            "7 hits out of 9 samples (78%) still falls short, so the bar is a ratio not a count");
+        At(.9, right);
+        Check(cycle.HasRecentFishHit(TimeSpan.FromSeconds(.9)),
+            "8 hits out of 10 samples reaches 80% and stops the patrol without requiring consecutive hits");
+
+        // 参数页默认值：800ms 窗口 / 70% 命中率；同样的 7 命中 9 样本在 70% 下即可停手
+        var sightingDefaults = new FindFishOptions();
+        Check(sightingDefaults.SightingWindowMilliseconds == 800 && sightingDefaults.SightingHitPercent == 70,
+            "patrol stopping defaults to an 800ms window at a 70% hit rate");
+        cycle = new FishingCycle(options with { RangeDwell = 0 });
+        At(0, left);
+        At(.1, right);
+        At(.2, miss);
+        At(.3, left);
+        At(.4, miss);
+        At(.5, right);
+        At(.6, left);
+        At(.7, right);
+        At(.8, left);
+        Check(cycle.HasRecentFishHit(TimeSpan.FromSeconds(.8)),
+            "the 70% default bar stops the patrol at 7 hits out of 9 samples");
+
+        // 窗口与命中率可在参数页配置：收紧到 100% 后 1 帧丢失就不算停
+        cycle = new FishingCycle(options with
+        {
+            RangeDwell = 0,
+            Find = options.Find with { SightingWindowMilliseconds = 1000, SightingHitPercent = 100 }
+        });
+        At(0, left);
+        At(.1, right);
+        At(.2, miss);
+        Check(!cycle.HasRecentFishHit(TimeSpan.FromSeconds(.2)),
+            "raising the configured hit rate to 100% makes a single miss enough to keep patrolling");
+
+        // 缩短窗口后，早先的命中滑出窗口就不再算数
+        cycle = new FishingCycle(options with
+        {
+            RangeDwell = 0,
+            Find = options.Find with { SightingWindowMilliseconds = 200, SightingHitPercent = 80 }
+        });
+        At(0, left);
+        At(.1, right);
+        Check(cycle.HasRecentFishHit(TimeSpan.FromSeconds(.1)),
+            "a 200ms window still counts two hits 100ms apart");
+        Check(!cycle.HasRecentFishHit(TimeSpan.FromSeconds(.5)),
+            "the same hits fall out of a 200ms window once it slides past them");
+
+        cycle = new FishingCycle(options with { RangeDwell = 0 });
+        At(0, frame with { Fish = new(200, 400, 0) });
+        At(.2, frame with { Fish = new(1500, 400, 0) });
+        Check(At(.4, frame with { Fish = new(200, 400, 0) }).Length == 0 &&
+            cycle.Stage == FishingStage.Search,
+            "hits jumping across the screen do not confirm a target");
+        Check(cycle.SearchHitSpread > 150, "diagnostics expose the hit spread");
+
         cycle = new FishingCycle(options with { RangeDwell = 0 });
         for (var index = 0; index <= 5; index++)
             At(index / 10d, frame with { Fish = new(960, 400, 0) });
@@ -485,6 +542,62 @@ internal static partial class Program
         source.ReleaseSecondCapture.Set();
         Check(capture.Latest is { Frame: null, Reason: null }, "stopping clears the stale frame");
         Console.WriteLine("PASS stale capture invalidates its last frame");
+    }
+
+    private static void TestFishingDetectionLoop()
+    {
+        var lineOptions = new WhiteLineOptions();
+        var coastOptions = new CoastlineOptions();
+        var source = new FakeCapture();
+        using var capture = new SharedCapture(source);
+        using var cancellation = new CancellationTokenSource();
+        capture.Start(new WindowIdentity("first", "test.exe", ""));
+
+        var detector = new FishingDetectionLoop(capture, null, null, null, null,
+            lineOptions, coastOptions, useCoast: false, cancellation.Token);
+        try
+        {
+            Check(detector.Latest is null, "no snapshot is published before the first request");
+
+            detector.Submit(new FishingDetectionRequest
+            {
+                Stage = FishingStage.Search,
+                DetectFish = false,
+                DetectLine = false,
+                DetectCoast = false,
+                ShowPreview = false,
+            });
+
+            Check(WaitUntil(() => detector.Latest is not null, 2000),
+                "the detection thread publishes a snapshot for a new frame");
+            var first = detector.Latest!;
+            Check(first.FrameSequence > 0 && first.Frame.Width == 1, "snapshot carries the frame it was computed from");
+            Check(first.Detections.Fish is null && first.Detections.Float is null,
+                "idle request yields empty detections without touching any model");
+
+            Check(WaitUntil(() => detector.Latest!.FrameSequence > first.FrameSequence, 2000),
+                "a later capture frame produces a newer snapshot");
+
+            // 停止采集后不应再有新快照，等待应超时返回而不是空转。
+            capture.Stop();
+            var idleWatch = Stopwatch.StartNew();
+            var waited = detector.WaitAsync(detector.Latest!.FrameSequence, TimeSpan.FromMilliseconds(150),
+                cancellation.Token).GetAwaiter().GetResult();
+            Check(waited is null, "waiting with no new frame times out instead of spinning");
+            Check(idleWatch.ElapsedMilliseconds is >= 100 and < 2000, "timeout returns near the requested deadline");
+
+            var stopWatch = Stopwatch.StartNew();
+            detector.Dispose();
+            Check(stopWatch.ElapsedMilliseconds < 3000, "disposal joins the worker without hanging");
+            Check(detector.Latest is not null, "snapshot remains readable after disposal");
+        }
+        finally
+        {
+            detector.Dispose();
+            capture.Stop();
+        }
+
+        Console.WriteLine("PASS fishing detection thread publishes snapshots and stops cleanly");
     }
 
     private static bool WaitUntil(Func<bool> predicate, int milliseconds)
@@ -745,14 +858,13 @@ internal static partial class Program
         leftPatrol.Update(blockedLeft, TimeSpan.Zero, false);
         leftPatrol.Update(blockedLeft, TimeSpan.FromSeconds(.1), false);
         Check(leftPatrol.Update(blockedLeft, TimeSpan.FromSeconds(.2), false) is
-            { Keys: MovementKeys.None, Phase: "等待可走线路" },
+            { Keys: MovementKeys.None, Stop: false },
             "do not substitute the right-side route when the selected left route is blocked");
+        // 卡住与「无可走线路」都不再触发停止：运动判定被忽略，照常巡线（按键为空时只保持转向）。
         var stuck = sample with { Motion = CoastlineMotionState.Stuck };
-        Check(patrol.Update(stuck, TimeSpan.FromSeconds(.4), false) is { Keys: MovementKeys.Back, Stop: false } &&
-            patrol.Update(sample, TimeSpan.FromSeconds(.8), false) is { Keys: MovementKeys.None, Stop: false }, "back up and reconfirm shore");
-        patrol.Update(sample, TimeSpan.FromSeconds(.85), false);
-        patrol.Update(sample, TimeSpan.FromSeconds(.9), false);
-        Check(patrol.Update(stuck with { BackClear = false }, TimeSpan.FromSeconds(.95), false).Stop, "stop if recovery is blocked");
+        Check(patrol.Update(stuck, TimeSpan.FromSeconds(.4), false) is { Keys: MovementKeys.Right, Stop: false } &&
+            patrol.Update(stuck with { BackClear = false }, TimeSpan.FromSeconds(.8), false) is { Stop: false },
+            "ignore stuck motion and keep patrolling without stopping");
 
         var dock = sample with { DockInLane = true };
         patrol = new CoastlinePatrol(options);
@@ -772,6 +884,19 @@ internal static partial class Program
             leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(6), false).Keys == MovementKeys.Forward &&
             leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(9), false).Keys == MovementKeys.None,
             "replay dock bypass with the selected left side");
+        // 自动换向模式绕码头走固定节奏：S 1.0s → A/D 2.0s → W 3.0s，三段结束立刻回到巡线，不再等冷却。
+        // 自动模式从「向左」起步，因此码头要落在左带才会被确认。
+        var autoPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Auto });
+        autoPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(1), false);
+        autoPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(1.1), false);
+        var autoBack = autoPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(1.2), false);
+        var autoSide = autoPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(2.9), false);
+        var autoForward = autoPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(5), false);
+        var autoDone = autoPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(7.4), false);
+        Check(autoBack.Keys == MovementKeys.Back && autoSide.Keys == MovementKeys.Left &&
+            autoForward.Keys == MovementKeys.Forward && !autoDone.Phase.StartsWith("绕行码头"),
+            $"auto dock bypass runs 1000/2000/3000 ms then returns to patrol without cooldown " +
+            $"(back={autoBack.Keys}, side={autoSide.Keys}, forward={autoForward.Keys}, done={autoDone.Phase})");
 
         var search = new CoastlinePatrol(options with { TurnSpeed = 1000, MinimumTurnSpeed = 400 });
         var lost = sample with { Heading = null };
@@ -2286,15 +2411,16 @@ internal static partial class Program
                     firstRun.BackgroundReel && firstRun.PatrolMethod == PatrolMethod.Coastline &&
                     firstRun.FishingOptions.Coastline.DockRight == 2.3 &&
                     firstRun.FishingOptions.ReelVision.SegmentPixels == 4 &&
-                    firstRun.GetInference(InferenceTask.Detection).Model == YoloModelCatalog.FishDefault &&
+                    // 内置预设不再绑定模型文件，留空由目录自动选择
+                    string.IsNullOrEmpty(firstRun.GetInference(InferenceTask.Detection).Model) &&
                     vm.TemplateDifferences.Count == 0, "first launch applies the only-reel preset on both pages");
                 firstRun.SetRegion(new(10, 20, 120, 40));
                 firstRun.SetInference(InferenceTask.Detection, new(Backend.CPU, 53));
                 firstRun.SetInference(InferenceTask.LineSegmentation, new(Backend.DirectML, 57));
                 vm.SelectedFishingTemplate = "湖钓";
                 Check(firstRun.PatrolMethod == PatrolMethod.WhiteLine && firstRun.FishingOptions.WhiteLine.OuterRadius == 531 &&
-                    firstRun.GetInference(InferenceTask.Detection) == new InferenceOptions(Backend.CPU, 50, YoloModelCatalog.LakeFishDefault) &&
-                    firstRun.GetInference(InferenceTask.LineSegmentation) == new InferenceOptions(Backend.DirectML, 50, YoloModelCatalog.WhiteLineDefault) &&
+                    firstRun.GetInference(InferenceTask.Detection) == new InferenceOptions(Backend.CPU, 50) &&
+                    firstRun.GetInference(InferenceTask.LineSegmentation) == new InferenceOptions(Backend.DirectML, 50) &&
                     firstRun.Region == new WindowRegion(10, 20, 120, 40), "lake preset preserves independent devices and OCR region");
                 vm.DetectionThreshold = 58;
             }
@@ -2329,7 +2455,7 @@ internal static partial class Program
                     restarted.ReadFishingTemplate("仅识别拉线（后台）")!.Options.StaminaVision.Region == new WindowRegion(1528, 833, 27, 46) &&
                     restarted.ReadFishingTemplate("湖钓")!.Options.WhiteLine.OuterRadius == 531 &&
                     freshStore.Read<JsonElement>("config/settings.json").GetProperty("Templates")
-                        .GetProperty("builtinPresetVersion").GetInt32() == 3,
+                        .GetProperty("builtinPresetVersion").GetInt32() == WorkingSession.BuiltinPresetVersion,
                     "restart migrates only stale built-in stamina regions and preserves selected template and current edits");
             }
 
@@ -2350,7 +2476,7 @@ internal static partial class Program
                     upgraded.GetInference(InferenceTask.Detection) ==
                         new InferenceOptions(Backend.CPU, 53, "user-fish.onnx") &&
                     !upgraded.FishingOptions.AutoFind && !upgraded.FishingOptions.Cast &&
-                    saved.GetProperty("Templates").GetProperty("builtinPresetVersion").GetInt32() == 3,
+                    saved.GetProperty("Templates").GetProperty("builtinPresetVersion").GetInt32() == WorkingSession.BuiltinPresetVersion,
                     "version-one upgrade adds the new preset without restoring settings or changing selection");
             }
 
@@ -2388,7 +2514,7 @@ internal static partial class Program
                 vm.SaveAsFishingTemplate.Execute(null);
                 Check(promptInitial == "" && vm.SelectedFishingTemplate == "新模板" &&
                     vm.TemplateDifferences.Count == 0, "save as prompts for a name and snapshots current settings");
-                session.SetInference(InferenceTask.LineSegmentation, new(Backend.DirectML, 73, YoloModelCatalog.WhiteLineDefault));
+                session.SetInference(InferenceTask.LineSegmentation, new(Backend.DirectML, 73, "baixian_n_960.onnx"));
                 Check(vm.TemplateDifferences.Any(item => item.Name == "寻路 · 推理设备"), "line route is compared independently");
                 vm.SaveFishingTemplate.Execute(null);
                 Check(vm.HasTemplateConfirmation && vm.TemplateConfirmation.Contains("保存当前参数"),
@@ -2412,7 +2538,7 @@ internal static partial class Program
                     "duplicate save-as name is reported");
             }
             using var reopened = new WorkingSession(store);
-            Check(reopened.ReadFishingTemplate("改名后")?.Line == new InferenceOptions(Backend.DirectML, 73, YoloModelCatalog.WhiteLineDefault),
+            Check(reopened.ReadFishingTemplate("改名后")?.Line == new InferenceOptions(Backend.DirectML, 73, "baixian_n_960.onnx"),
                 "overwritten template round-trips across restarts");
             var restoredVm = new WorkbenchViewModel(reopened);
             Check(restoredVm.SelectedFishingTemplate == "改名后", "the renamed selection persists");

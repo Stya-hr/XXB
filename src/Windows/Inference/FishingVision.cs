@@ -23,10 +23,10 @@ public sealed class FishingVision : IDisposable
 
     public FishingVision(string directory, ReelVisionOptions? settings = null,
         bool reelEnabled = true, string? dataDirectory = null,
-        string? ocrDirectory = null, bool tabDetectionEnabled = false)
+        string? ocrDirectory = null)
     {
         options = settings ?? new();
-        if (!reelEnabled && !tabDetectionEnabled)
+        if (!reelEnabled)
             return;
         ocrDirectory ??= Path.Combine(AppContext.BaseDirectory, "assets", "ocr");
         try

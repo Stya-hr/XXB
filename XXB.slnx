@@ -3,6 +3,7 @@
     <Project Path="src/Desktop/Desktop.csproj" />
     <Project Path="src/Core/Core.csproj" />
     <Project Path="src/Windows/Windows.csproj" />
+    <Project Path="src/Updater/Updater.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Tests/Tests.csproj" />

@@ -137,6 +137,11 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         [
             FindField("无鱼等待", 0, 30, o => o.WaitSeconds, (o, x) => o with { WaitSeconds = x }, "s"),
             FindField("转视角速度", 500, 5000, o => o.TurnSpeed, (o, x) => o with { TurnSpeed = x }, "px/s"),
+            FindField("停巡线窗口", FishingCycle.MinimumSightingWindowMilliseconds,
+                FishingCycle.MaximumSightingWindowMilliseconds,
+                o => o.SightingWindowMilliseconds, (o, x) => o with { SightingWindowMilliseconds = x }, "ms"),
+            FindField("停巡线命中率", FishingCycle.MinimumSightingHitPercent, 100,
+                o => o.SightingHitPercent, (o, x) => o with { SightingHitPercent = x }, "%"),
             .. RegionFields("寻路找鱼", RecognitionRegion.PatrolFind),
             .. RegionFields("其他阶段找鱼", RecognitionRegion.GeneralFind)
         ];

@@ -19,6 +19,10 @@ internal static partial class Program
         var root = Path.GetFullPath(Path.Combine(testDirectory, $"yolo-model-test-{Guid.NewGuid():N}"));
         var assets = Path.Combine(root, "app", "assets");
         var catalog = new YoloModelCatalog(assets);
+        // 产品不再内置默认模型名；测试用固定文件名构造资产目录。
+        const string FishModel = "fish_n_640.onnx";
+        const string LineModel = "baixian_n_960.onnx";
+        const string CoastModel = "haiyang_n_960.onnx";
         var store = new PortableStore(root);
         string Put(string folder, string model)
         {
@@ -35,18 +39,18 @@ internal static partial class Program
             Directory.CreateDirectory(Path.Combine(customRoot, "haiyang"));
             File.WriteAllText(Path.Combine(customRoot, "haiyang", "海洋0.3_n_960.onnx"), "custom");
             var customCatalog = new YoloModelCatalog(customRoot);
-            Check(YoloModelCatalog.Resolve(YoloModelKind.Coastline, YoloModelCatalog.CoastlineDefault,
+            Check(YoloModelCatalog.Resolve(YoloModelKind.Coastline, CoastModel,
                     customCatalog.List(YoloModelKind.Coastline)) == "海洋0.3_n_960.onnx" &&
-                customCatalog.Migrate(YoloModelKind.Coastline, YoloModelCatalog.CoastlineDefault) == "海洋0.3_n_960.onnx" &&
+                customCatalog.Migrate(YoloModelKind.Coastline, CoastModel) == "海洋0.3_n_960.onnx" &&
                 customCatalog.RequirePath(YoloModelKind.Coastline, null) == Path.Combine(customRoot, "haiyang", "海洋0.3_n_960.onnx") &&
                 customCatalog.Migrate(YoloModelKind.Coastline, "") == "",
                 "a folder without the standard name falls back to the model it contains and leaves an unset model unset");
-            var oldFishPath = Put("fish", YoloModelCatalog.FishDefault);
+            var oldFishPath = Put("fish", FishModel);
             Put("fish", "alternate.onnx");
             Put("fish", "notes.txt");
             Directory.CreateDirectory(Path.Combine(assets, "fish", "directory.onnx"));
-            Put("baixian", YoloModelCatalog.WhiteLineDefault);
-            Put("haiyang", YoloModelCatalog.CoastlineDefault);
+            Put("baixian", LineModel);
+            Put("haiyang", CoastModel);
             var legacyFish = new InferenceOptions(Backend.CPU, 61, "best.onnx");
             var legacyLine = new InferenceOptions(Backend.DirectML, 47, "baixain.onnx");
             var legacyOptions = new FishingOptions { Coastline = new(Model: "haiyang.onnx") };
@@ -61,12 +65,13 @@ internal static partial class Program
 
             using var session = new WorkingSession(store, catalog);
             var migrated = store.Read<JsonElement>(settingsFile);
-            var migratedFish = legacyFish with { Model = YoloModelCatalog.FishDefault };
+            // 不再有旧名→新名的映射表，找不到的配置统一回落到目录中排序最靠前的模型（alternate.onnx）。
+            var migratedFish = legacyFish with { Model = "alternate.onnx" };
             Check(session.GetInference(InferenceTask.Detection) == migratedFish &&
-                migrated.GetProperty("Fish").GetProperty("Model").GetString() == YoloModelCatalog.FishDefault &&
-                session.GetInference(InferenceTask.LineSegmentation) == legacyLine with { Model = YoloModelCatalog.WhiteLineDefault } &&
-                session.FishingOptions.Coastline.Model == YoloModelCatalog.CoastlineDefault &&
-                session.ReadFishingTemplate("Migrated")?.Detection.Model == YoloModelCatalog.LakeFishDefault,
+                migrated.GetProperty("Fish").GetProperty("Model").GetString() == "alternate.onnx" &&
+                session.GetInference(InferenceTask.LineSegmentation) == legacyLine with { Model = LineModel } &&
+                session.FishingOptions.Coastline.Model == CoastModel &&
+                session.ReadFishingTemplate("Migrated")?.Detection.Model == "alternate.onnx",
                 "old settings and presets migrate to the actual model without changing inference parameters");
 
             var app = new App();
@@ -86,19 +91,19 @@ internal static partial class Program
                 var fishBenchmark = FindVisual<Button>(window, button => button.Name == "FishBenchmark");
                 Check(fishBenchmark is { IsVisible: true, IsEnabled: true } && IsBelowModel(fishBenchmark, picker),
                     "the fish benchmark button appears immediately below its model");
-                Check(picker.Items.Cast<string>().SequenceEqual(["alternate.onnx", YoloModelCatalog.FishDefault]) &&
-                    Equals(picker.SelectedItem, YoloModelCatalog.FishDefault),
+                Check(picker.Items.Cast<string>().SequenceEqual(["alternate.onnx", FishModel]) &&
+                    Equals(picker.SelectedItem, "alternate.onnx"),
                     "the picker includes only files from its corresponding folder, with the migrated model selected");
 
                 Put("fish", "new-model.ONNX");
                 picker.IsDropDownOpen = true;
                 Check(PumpUntil(() => picker.Items.Contains("new-model.ONNX"), 2000) &&
-                    Equals(picker.SelectedItem, YoloModelCatalog.FishDefault),
+                    Equals(picker.SelectedItem, "alternate.onnx"),
                     "opening the picker discovers new files and keeps a valid selection");
                 picker.IsDropDownOpen = false;
                 File.Delete(oldFishPath);
                 picker.IsDropDownOpen = true;
-                Check(PumpUntil(() => !picker.Items.Contains(YoloModelCatalog.FishDefault) &&
+                Check(PumpUntil(() => !picker.Items.Contains(FishModel) &&
                         Equals(picker.SelectedItem, "alternate.onnx"), 2000) &&
                     picker.ToolTip is null && fishBenchmark!.IsEnabled,
                     "reopening a folder whose selected model was removed falls back to the remaining model");
@@ -106,8 +111,8 @@ internal static partial class Program
                 picker.SelectedItem = "new-model.ONNX";
                 Check(session.GetInference(InferenceTask.Detection).Model == "new-model.ONNX",
                     "the new filename is selectable and persisted");
-                Check(viewModel.LineModels.SequenceEqual([YoloModelCatalog.WhiteLineDefault]) &&
-                    viewModel.CoastlineModels.SequenceEqual([YoloModelCatalog.CoastlineDefault]),
+                Check(viewModel.LineModels.SequenceEqual([LineModel]) &&
+                    viewModel.CoastlineModels.SequenceEqual([CoastModel]),
                     "white-line and coastline lists remain isolated");
 
                 File.Copy(source, catalog.RequirePath(YoloModelKind.Fish, "new-model.ONNX"), overwrite: true);
@@ -129,7 +134,7 @@ internal static partial class Program
                     IsSameRow(fishBenchmark!, fishBenchmarkResult),
                     "the fish benchmark result shares the button row");
                 Console.WriteLine($"Fish ({benchmarkBackend}): {viewModel.FishBenchmarkResult}");
-                picker.SelectedItem = YoloModelCatalog.LakeFishDefault;
+                picker.SelectedItem = "alternate.onnx";
                 Check(viewModel.FishBenchmarkResult is null, "another model does not inherit the previous timings");
 
                 viewModel.AutoPatrol = true;
@@ -144,7 +149,7 @@ internal static partial class Program
                 var linePicker = FindVisual<ComboBox>(window, combo => combo.Name == "LineModel")!;
                 Check(patrolBenchmark is { IsVisible: true, IsEnabled: true } && IsBelowModel(patrolBenchmark, linePicker),
                     "the patrol benchmark appears directly under the white-line model");
-                File.Copy(source, catalog.RequirePath(YoloModelKind.WhiteLine, YoloModelCatalog.WhiteLineDefault), overwrite: true);
+                File.Copy(source, catalog.RequirePath(YoloModelKind.WhiteLine, LineModel), overwrite: true);
                 patrolBenchmark!.Command.Execute(null);
                 Check(PumpUntil(() => patrolBenchmark.IsEnabled, 60000) && IsTiming(viewModel.PatrolBenchmarkResult),
                     $"the white-line model and patrol backend report a single elapsed time: {viewModel.PatrolBenchmarkResult}");

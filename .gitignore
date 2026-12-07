@@ -17,8 +17,11 @@ publish/
 /tests/**/artifacts/
 /data/
 /src/Launcher/
+!/src/Launcher/
+!/src/Launcher/**
 /src/NvidiaInstaller/
 /scripts/New-PortablePackage.ps1
+!/scripts/New-PortablePackage.ps1
 /scripts/New-NvidiaAddonInstaller.ps1
 /assets/local/*
 !/assets/local/baixian/
@@ -28,6 +31,7 @@ publish/
 !/assets/local/fish/
 /assets/local/fish/*
 !/assets/local/fish/fish_n_640.onnx
+!/assets/local/fish/fish1207.12.onnx
 !/assets/local/haiyang/
 /assets/local/haiyang/*
 !/assets/local/haiyang/haiyang_n_960.onnx

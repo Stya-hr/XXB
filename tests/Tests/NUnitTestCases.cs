@@ -42,10 +42,10 @@ internal enum NUnitTestCase
     SwitchInteraction,
     TabTransitions,
     FishingImageSearch,
-    FishingTabOcr,
     FishingNewCatchOcr,
     RecordedFrames,
-    NvidiaGpuCompatibility
+    NvidiaGpuCompatibility,
+    FishingDetectionLoop
 }
 
 internal static partial class Program
@@ -167,9 +167,6 @@ internal static partial class Program
             case NUnitTestCase.FishingImageSearch:
                 TestFishingImageSearch();
                 break;
-            case NUnitTestCase.FishingTabOcr:
-                TestFishingTabOcrWithoutReel();
-                break;
             case NUnitTestCase.FishingNewCatchOcr:
                 TestFishingNewCatchOcr(Path.Combine(AppContext.BaseDirectory, "assets"));
                 break;
@@ -180,6 +177,9 @@ internal static partial class Program
                 break;
             case NUnitTestCase.NvidiaGpuCompatibility:
                 TestNvidiaGpuCompatibility();
+                break;
+            case NUnitTestCase.FishingDetectionLoop:
+                TestFishingDetectionLoop();
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(testCase), testCase, "Unknown NUnit test case.");
@@ -220,6 +220,10 @@ public sealed class NUnitTestCases
     [Test]
     [Category("Unit")]
     public void FishingCycle_transitions_follow_actions_and_timeouts() => Run(NUnitTestCase.Fishing);
+
+    [Test]
+    [Category("Unit")]
+    public void FishingDetectionLoop_publishes_snapshots_and_stops_cleanly() => Run(NUnitTestCase.FishingDetectionLoop);
 
     [Test]
     [Category("Unit")]
@@ -362,10 +366,6 @@ public sealed class NUnitTestCases
     [Test]
     [Category("Vision")]
     public void FishingImageSearch_matches_templates_and_ocr_regions() => Run(NUnitTestCase.FishingImageSearch);
-
-    [Test]
-    [Category("VisionIntegration")]
-    public void FishingTabOcr_works_without_reel_enabled() => Run(NUnitTestCase.FishingTabOcr);
 
     [Test]
     [Category("VisionIntegration")]

@@ -56,9 +56,17 @@ public partial class App : Application
             restoreShutdownMode = true;
         }
 
-        MainWindow = new MainWindow { DataContext = new WorkbenchViewModel(session) };
+        var viewModel = new WorkbenchViewModel(session);
+        MainWindow = new MainWindow { DataContext = viewModel };
         if (workingSession is not null)
+        {
             MainWindow.Closing += OnMainWindowClosing;
+            viewModel.InitializeUpdates(enabled: true);
+        }
+        else
+        {
+            viewModel.InitializeUpdates(enabled: false);
+        }
         MainWindow.Show();
         if (restoreShutdownMode)
             ShutdownMode = originalShutdownMode;

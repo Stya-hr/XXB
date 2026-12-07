@@ -85,9 +85,11 @@ internal static partial class Program
 
     private static void TestInferenceMatrix(string assets, string cache)
     {
-        var fishPath = Path.Combine(assets, "fish", YoloModelCatalog.FishDefault);
-        var whitePath = Path.Combine(assets, "baixian", YoloModelCatalog.WhiteLineDefault);
-        var coastPath = Path.Combine(assets, "haiyang", YoloModelCatalog.CoastlineDefault);
+        // 不再依赖内置默认名：直接取各目录里实际存在的模型。
+        var catalog = new YoloModelCatalog(assets);
+        var fishPath = catalog.RequirePath(YoloModelKind.Fish, null);
+        var whitePath = catalog.RequirePath(YoloModelKind.WhiteLine, null);
+        var coastPath = catalog.RequirePath(YoloModelKind.Coastline, null);
         var backends = Enum.GetValues<OnnxBackend>();
         foreach (var fishBackend in backends)
         {

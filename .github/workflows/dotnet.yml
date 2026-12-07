@@ -3,6 +3,8 @@ name: .NET build
 on:
   push:
     branches: [main]
+    tags:
+      - 'v*.*.*'
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -10,11 +12,30 @@ on:
 permissions:
   contents: read
 
+env:
+  GITCODE_REPOSITORY: MYWENT/XXB
+
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      release_tag: ${{ steps.release_info.outputs.release_tag }}
+      release_version: ${{ steps.release_info.outputs.release_version }}
     steps:
       - uses: actions/checkout@v7
+      - name: Read release tag
+        id: release_info
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $releaseTag = $env:GITHUB_REF_NAME
+          if ($releaseTag -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
+            throw "Expected a vX.Y.Z release tag, got $releaseTag."
+          }
+          "release_tag=$releaseTag" >> $env:GITHUB_OUTPUT
+          "release_version=$($Matches.version)" >> $env:GITHUB_OUTPUT
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
@@ -29,3 +50,116 @@ jobs:
         run: dotnet restore XXB.slnx
       - name: Run unit tests
         run: dotnet test tests/Tests/Tests.csproj --configuration Release --no-restore --filter "TestCategory=Unit"
+
+  sync-gitcode:
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Push source and ref to GitCode
+        shell: bash
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          GITCODE_USERNAME: MYWENT
+          GITCODE_REPOSITORY: ${{ env.GITCODE_REPOSITORY }}
+        run: |
+          if [[ -z "$GITCODE_TOKEN" ]]; then
+            echo "::error::Configure the GITCODE_TOKEN repository secret before syncing source to GitCode."
+            exit 1
+          fi
+
+          gitcode_git() {
+            git \
+              -c "credential.username=$GITCODE_USERNAME" \
+              -c 'credential.helper=!f() { printf "password=%s\n\n" "$GITCODE_TOKEN"; }; f' \
+              "$@"
+          }
+
+          source_ref=HEAD
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            source_ref=refs/remotes/origin/main
+            if ! git show-ref --verify --quiet "$source_ref"; then
+              echo "::error::The GitHub main branch was not fetched; refusing to create an incomplete GitCode mirror."
+              exit 1
+            fi
+          fi
+
+          gitcode_url="https://gitcode.com/${GITCODE_REPOSITORY}.git"
+          gitcode_git push "$gitcode_url" "$source_ref:refs/heads/main"
+          gitcode_git push --tags "$gitcode_url"
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build, sync-gitcode]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.build.outputs.release_tag }}
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Prepare MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Download previous portable releases
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.release_version }}
+          RELEASE_REPOSITORY: ${{ env.GITCODE_REPOSITORY }}
+        run: |
+          ./scripts/Get-PreviousPortableReleases.ps1 `
+            -CurrentVersion $env:RELEASE_VERSION `
+            -Repository $env:RELEASE_REPOSITORY `
+            -Count 3
+      - name: Build full and delta packages
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.release_version }}
+          RELEASE_REPOSITORY: ${{ env.GITCODE_REPOSITORY }}
+        run: |
+          $version = $env:RELEASE_VERSION
+          $packageName = "XXBv$version-win-x64-portable"
+          $packageArguments = @(
+            '-NoProfile',
+            '-File', './scripts/New-PortablePackage.ps1',
+            '-CreatePackage',
+            '-SkipVisualStudioInitialization',
+            '-VersionOverride', $version,
+            '-PackageName', $packageName,
+            '-ReleaseRepository', $env:RELEASE_REPOSITORY
+          )
+
+          if (Test-Path -LiteralPath './artifacts/previous-packages.json') {
+            $previousPackages = Get-Content -LiteralPath './artifacts/previous-packages.json' -Raw |
+              ConvertFrom-Json
+            $previousVersions = @()
+            $previousDirectories = @()
+            foreach ($previousPackage in $previousPackages) {
+              $previousVersions += $previousPackage.version
+              $previousDirectories += $previousPackage.directory
+            }
+            if ($previousVersions.Count -gt 0) {
+              $packageArguments += @('-PreviousVersion') + $previousVersions +
+                @('-PreviousPackageDirectory') + $previousDirectories
+            }
+          }
+
+          & pwsh @packageArguments
+          if ($LASTEXITCODE -ne 0) {
+            throw "Portable package generation failed with exit code $LASTEXITCODE."
+          }
+      - name: Publish GitCode Release and assets
+        shell: pwsh
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          RELEASE_VERSION: ${{ needs.build.outputs.release_version }}
+          RELEASE_REPOSITORY: ${{ env.GITCODE_REPOSITORY }}
+        run: |
+          ./scripts/Publish-PortableRelease.ps1 `
+            -Version $env:RELEASE_VERSION `
+            -Repository $env:RELEASE_REPOSITORY `
+            -ReleaseBodyPath './CHANGELOG.md'
