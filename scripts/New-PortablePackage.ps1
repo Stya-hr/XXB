@@ -162,8 +162,31 @@ foreach ($folder in @('fish', 'baixian', 'haiyang')) {
 }
 
 # ONNX Runtime imports these MSVC libraries even when it uses the CPU.
-$crt = Join-Path $env:VCToolsRedistDir 'x64/Microsoft.VC143.CRT'
-foreach ($library in @('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+# The redistributable folder is named after the toolset (VC143, VC145, ...), so discover
+# the x64 desktop CRT instead of assuming the version that happens to be installed locally.
+$crtLibraries = @('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
+$crtCandidates = @(
+    Get-ChildItem -LiteralPath $env:VCToolsRedistDir -Directory -Recurse -Filter 'Microsoft.VC*.CRT' |
+        Where-Object {
+            $candidate = $_
+            if ($candidate.FullName -notmatch '\\x64\\' -or $candidate.FullName -match '\\OneCore\\') {
+                return $false
+            }
+            foreach ($library in $crtLibraries) {
+                if (!(Test-Path -LiteralPath (Join-Path $candidate.FullName $library) -PathType Leaf)) {
+                    return $false
+                }
+            }
+            return $true
+        } |
+        Sort-Object -Property FullName -Descending
+)
+if ($crtCandidates.Count -eq 0) {
+    throw "No x64 desktop MSVC runtime directory containing $($crtLibraries -join ', ') was found under $env:VCToolsRedistDir."
+}
+$crt = $crtCandidates[0].FullName
+Write-Host "Using MSVC runtime libraries from $crt"
+foreach ($library in $crtLibraries) {
     Copy-Item -LiteralPath (Join-Path $crt $library) -Destination $app
 }
 $null = New-Item -ItemType File -Path (Join-Path $app '.xxb-portable')

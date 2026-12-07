@@ -99,10 +99,15 @@ jobs:
 
           gitcode_url="https://gitcode.com/${GITCODE_REPOSITORY}.git"
           gitcode_git push "$gitcode_url" "$source_ref:refs/heads/main"
-          if [[ "$GITHUB_REF" == "refs/tags/v1.1.0" ]]; then
-            gitcode_git push \
-              --force-with-lease=refs/tags/v1.1.0:7ab129ff10d916a116d1d1adcf82e8dd313c1e1d \
-              "$gitcode_url" "$GITHUB_REF:refs/tags/v1.1.0"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            remote_tag_sha=$(git ls-remote "$gitcode_url" "$GITHUB_REF" | cut -f1)
+            if [[ -n "$remote_tag_sha" ]]; then
+              gitcode_git push \
+                --force-with-lease="$GITHUB_REF:$remote_tag_sha" \
+                "$gitcode_url" "$GITHUB_REF:$GITHUB_REF"
+            else
+              gitcode_git push "$gitcode_url" "$GITHUB_REF:$GITHUB_REF"
+            fi
           else
             gitcode_git push --tags "$gitcode_url"
           fi
