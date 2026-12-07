@@ -63,8 +63,11 @@ $encodedTag = [Uri]::EscapeDataString($tag)
 $releaseByTagUri = "$apiRoot/releases/tags/$encodedTag"
 $releaseUpdateUri = "$apiRoot/releases/$encodedTag"
 $releaseUploadUri = "$apiRoot/releases/$encodedTag/upload_url"
+$release = $null
 try {
-    $release = Invoke-RestMethod -Uri "$releaseByTagUri?access_token=$apiToken" -Headers $headers
+    # Invoke-RestMethod hides the response on some non-2xx replies in PowerShell 7.
+    $lookup = Invoke-WebRequest -Uri $releaseByTagUri -Headers $headers -UseBasicParsing
+    $release = $lookup.Content | ConvertFrom-Json
 }
 catch {
     $statusCode = 0
@@ -72,9 +75,11 @@ catch {
         $statusCode = [int]$_.Exception.Response.StatusCode
     }
     if ($statusCode -ne 404) {
-        throw "GitCode Release $tag lookup failed (HTTP $statusCode)."
+        throw "GitCode Release $tag lookup failed (HTTP $statusCode): $($_.Exception.Message)"
     }
+}
 
+if ($null -eq $release) {
     $payload = @{
         tag_name = $tag
         name = "XXB $tag"
@@ -90,7 +95,7 @@ catch {
         if ($_.Exception.Response) {
             $statusCode = [int]$_.Exception.Response.StatusCode
         }
-        throw "GitCode Release $tag creation failed (HTTP $statusCode)."
+        throw "GitCode Release $tag creation failed (HTTP $statusCode): $($_.Exception.Message)"
     }
 }
 
