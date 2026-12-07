@@ -268,11 +268,21 @@ internal sealed partial class WorkingSession
                 var floatPosition = detections.Float;
                 if (frameStage is FishingStage.Cast or FishingStage.Drag)
                 {
-                    var allowSwitch = frameStage == FishingStage.Drag &&
+                    var lockSchoolTarget = castTarget.IsSchoolTarget;
+                    var allowSwitch = frameStage == FishingStage.Drag && !lockSchoolTarget &&
                         floatPosition.HasValue && !cycle.IsDragArrivalPending;
-                    var selected = castTarget.Select(detections.FishCandidates ?? [], now, allowSwitch,
-                        point => cycle.IsAtDragArrival(point, floatPosition));
-                    detections = detections with { Fish = selected };
+                    var candidates = detections.FishCandidates ?? [];
+                    var targets = lockSchoolTarget
+                        ? candidates
+                        : FishSchoolGrouping.CollapseToTargets(candidates,
+                            options.FishSchoolMinimumCount, options.FishSchoolCenterDistancePixels);
+                    var selected = castTarget.Select(targets, now, allowSwitch,
+                        candidate => cycle.IsAtDragArrival(candidate, floatPosition));
+                    detections = detections with
+                    {
+                        Fish = selected,
+                        SelectedFish = selected.HasValue ? castTarget.CurrentTarget : null
+                    };
                     if (castTarget.LastSwitch is { } change)
                         Log(LogLevel.Normal, "钓鱼",
                             $"拖漂换鱼｜原鱼 {change.PreviousScore:F2} → 新鱼 {change.NewScore:F2}｜持续领先 {change.LeadTime.TotalMilliseconds:F0} ms");
@@ -342,7 +352,12 @@ internal sealed partial class WorkingSession
                     loggedNewCatchCue = null;
                 var biteRecognitionElapsed = snapshot.BiteRecognitionElapsed;
                 // 拖漂阶段可能已重新选定目标鱼，状态机必须看到筛选后的坐标。
-                var observed = snapshot.Observation with { Fish = fishPosition, Float = floatPosition };
+                var observed = snapshot.Observation with
+                {
+                    Fish = fishPosition,
+                    Float = floatPosition,
+                    FishTarget = detections.SelectedFish
+                };
                 var biteDetectedAt = observed.Bite ? snapshot.CapturedAt : (long?)null;
                 cancellationToken.ThrowIfCancellationRequested();
                 if (capture.Latest.Frame is not { } active || active.Window != frame.Window || active.ProcessId != frame.ProcessId)
@@ -365,7 +380,9 @@ internal sealed partial class WorkingSession
 
                 if (stage == FishingStage.Align && cycle.Stage == FishingStage.Cast)
                 {
-                    castTarget.Select(detections.FishCandidates ?? [], now, allowSwitch: false);
+                    var targets = FishSchoolGrouping.CollapseToTargets(detections.FishCandidates ?? [],
+                        options.FishSchoolMinimumCount, options.FishSchoolCenterDistancePixels);
+                    castTarget.Select(targets, now, allowSwitch: false);
                     castWindow = (frame.Window, frame.ProcessId);
                 }
                 if (stage is (FishingStage.Cast or FishingStage.Drag) &&
@@ -574,7 +591,8 @@ internal sealed partial class WorkingSession
         {
             FishingTransitionReason.FishLocated => "已稳定检测到目标，开始调整视角",
             FishingTransitionReason.FishLost => $"目标丢失，返回{phase}",
-            FishingTransitionReason.DragFishLost => $"目标丢失，跳过找鱼，直接进入{phase}",
+            FishingTransitionReason.DragFishLost => $"鱼消失时水漂仍在 1.5n 范围内，松手进入{phase}",
+            FishingTransitionReason.DragFishLostTimeout => $"鱼消失超过 1.5 秒未恢复，松手返回{phase}",
             FishingTransitionReason.CastDisabled => $"抛竿未启用，返回{phase}",
             FishingTransitionReason.CastAligned => "目标已到位，进入抛竿阶段",
             FishingTransitionReason.FloatLocated => "已检测到水漂，进入拖漂阶段",
@@ -598,7 +616,8 @@ internal sealed partial class WorkingSession
             _ => phase
         };
         var level = transition.Reason is FishingTransitionReason.FloatTimeout or FishingTransitionReason.DragLimit
-            or FishingTransitionReason.ReelTimeout ? LogLevel.Warning : LogLevel.Normal;
+            or FishingTransitionReason.DragFishLostTimeout or FishingTransitionReason.ReelTimeout
+            ? LogLevel.Warning : LogLevel.Normal;
         Log(level, "钓鱼", message);
     }
 

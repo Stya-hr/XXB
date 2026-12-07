@@ -319,44 +319,122 @@ internal static partial class Program
         At(4.3, frame with { NewCatch = true });
         Check(cycle.LastTransition is null, "the same catch signal in search does not create another catch event");
 
-        foreach (var lostBobber in new[] { false, true })
-        {
-            cycle = new FishingCycle(options with { RangeDwell = 0 });
-            for (var index = 0; index <= 5; index++)
-                At(index / 10d, frame with { Fish = new(960, 400, 0) });
-            At(.6, frame);
-            At(1.2, frame);
-            var missing = lostBobber ? frame with { Float = null } : frame with { Fish = null };
-            Check(cycle.Stage == FishingStage.Drag && At(2, missing).Length == 0 && At(2.999, missing).Length == 0,
-                "both targets keep a one-second grace period regardless of legacy settings");
-            var expectedStage = lostBobber ? FishingStage.Search : FishingStage.Bite;
-            Check(At(3, missing).Single().Kind == ActionKind.ReleaseLeft && cycle.Stage == expectedStage,
-                lostBobber
-                    ? "a lost bobber keeps the original rollback action"
-                    : "a lost target releases the drag and waits for the bite without searching");
-            Check(cycle.LastTransition?.Reason ==
-                (lostBobber ? FishingTransitionReason.FloatLost : FishingTransitionReason.DragFishLost),
-                "distinguish loss of the target from loss of the bobber");
-            if (!lostBobber)
-            {
-                At(3.1, missing with { Bite = true });
-                Check(cycle.Stage == FishingStage.Reel &&
-                    cycle.LastTransition?.Reason == FishingTransitionReason.BiteDetected,
-                    "the bite after a lost target still starts reeling");
-            }
-        }
-
+        // 拖漂中鱼消失：最后位置仍在 1.5n 内 → 立即松手进等待咬钩
         cycle = new FishingCycle(options with { RangeDwell = 0 });
         for (var index = 0; index <= 5; index++)
             At(index / 10d, frame with { Fish = new(960, 400, 0) });
         At(.6, frame);
         At(1.2, frame);
-        var bothMissing = frame with { Fish = null, Float = null };
-        At(2, bothMissing);
-        Check(At(3, bothMissing).Single().Kind == ActionKind.ReleaseLeft &&
+        var nearDrag = frame with { Fish = new(650, 400, 0), Float = new(680, 370, 1) };
+        At(2.0, nearDrag);
+        Check(cycle.Stage == FishingStage.Drag, "the near drag setup reaches the drag stage");
+        var nearMissing = nearDrag with { Fish = null };
+        Check(At(2.033, nearMissing).Single().Kind == ActionKind.ReleaseLeft && cycle.Stage == FishingStage.Bite,
+            "a target lost inside 1.5n releases immediately and waits for the bite");
+        Check(cycle.LastTransition?.Reason == FishingTransitionReason.DragFishLost,
+            "record the release caused by a lost target inside the reach");
+        At(2.1, nearMissing with { Bite = true });
+        Check(cycle.Stage == FishingStage.Reel && cycle.LastTransition?.Reason == FishingTransitionReason.BiteDetected,
+            "the bite after a near loss still starts reeling");
+
+        // 到位阈值 n 与 1.5n 之间的余量：鱼还在时不算到位，消失后才据此松手
+        cycle = new FishingCycle(options with { RangeDwell = 0 });
+        for (var index = 0; index <= 5; index++)
+            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+        At(.6, frame);
+        At(1.2, frame);
+        var arrivalThreshold = options.CastMotion.Arrival;
+        var slackDrag = frame with
+        {
+            Fish = new FishingPoint(680 + (int)Math.Round(arrivalThreshold * 1.1), 370, 0),
+            Float = new FishingPoint(680, 370, 1)
+        };
+        At(2.0, slackDrag);
+        var slackTick = At(2.1, slackDrag);
+        Check(slackTick.Length == 1 && slackTick[0].Kind == ActionKind.Move,
+            "a target at 1.1n is still out of the arrival threshold and keeps dragging");
+        Check(At(2.2, slackDrag with { Fish = null }).Single().Kind == ActionKind.ReleaseLeft &&
+            cycle.Stage == FishingStage.Bite,
+            "the same target lost at 1.1n is inside the slack band and releases to the bite");
+
+        // 未启用收线时没有咬钩阶段，凑近也继续监测到 1.5 秒
+        cycle = new FishingCycle(options with { RangeDwell = 0, Reel = false });
+        for (var index = 0; index <= 5; index++)
+            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+        At(.6, frame);
+        At(1.2, frame);
+        At(2.0, nearDrag);
+        Check(At(2.1, nearMissing).Length == 0 && At(3.5, nearMissing).Length == 0,
+            "without reeling a near loss keeps monitoring instead of releasing right away");
+        Check(At(3.6, nearMissing).Single().Kind == ActionKind.ReleaseLeft &&
             cycle.Stage == FishingStage.Search &&
-            cycle.LastTransition?.Reason == FishingTransitionReason.FishLost,
-            "a lost bobber without a target still rolls back to searching");
+            cycle.LastTransition?.Reason == FishingTransitionReason.DragFishLostTimeout,
+            "without reeling the monitor expiring rolls back to searching");
+
+        // 失败水漂 id2 不允许走「凑近就等咬钩」，必须等监测超时
+        cycle = new FishingCycle(options with { RangeDwell = 0 });
+        for (var index = 0; index <= 5; index++)
+            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+        At(.6, frame);
+        At(1.2, frame);
+        At(2.0, nearDrag with { Float = new(680, 370, 2) });
+        Check(At(2.1, nearMissing with { Float = new(680, 370, 2) }).Length == 0 &&
+            At(3.5, nearMissing with { Float = new(680, 370, 2) }).Length == 0,
+            "a failed bobber inside the reach is not released on a lost target");
+        Check(At(3.6, nearMissing with { Float = new(680, 370, 2) }).Single().Kind == ActionKind.ReleaseLeft &&
+            cycle.Stage == FishingStage.Search,
+            "a failed bobber keeps the lost target on the monitor timeout path");
+
+        // 拖漂中鱼消失但距离过远 → 按住监测 1.5 秒；期间鱼回来就继续拖，超时才回找鱼
+        cycle = new FishingCycle(options with { RangeDwell = 0 });
+        for (var index = 0; index <= 5; index++)
+            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+        At(.6, frame);
+        At(1.2, frame);
+        var farDrag = frame with { Fish = new(900, 400, 0), Float = new(680, 370, 1) };
+        At(2.0, farDrag);
+        var farMissing = farDrag with { Fish = null };
+        Check(At(2.1, farMissing).Length == 0 && At(3.5, farMissing).Length == 0,
+            "a far lost target keeps holding the drag inside the monitor window");
+        var resumed = At(3.6, farDrag);
+        Check(resumed.Length == 1 && resumed[0].Kind == ActionKind.Move && cycle.Stage == FishingStage.Drag,
+            "the target returning inside the monitor window continues the drag");
+        Check(At(3.7, farMissing).Length == 0,
+            "a fresh loss restarts the monitor window instead of resuming the old one");
+        Check(At(5.1, farMissing).Length == 0, "the restarted monitor window still has not expired");
+        Check(At(5.3, farMissing).Single().Kind == ActionKind.ReleaseLeft &&
+            cycle.Stage == FishingStage.Search &&
+            cycle.LastTransition?.Reason == FishingTransitionReason.DragFishLostTimeout,
+            "the monitor expiring releases the drag and rolls back to searching");
+
+        // 水漂丢失仍是 1 秒宽限 → 松手回找鱼
+        cycle = new FishingCycle(options with { RangeDwell = 0 });
+        for (var index = 0; index <= 5; index++)
+            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+        At(.6, frame);
+        At(1.2, frame);
+        At(2.0, farDrag);
+        var lostBobber = farDrag with { Float = null };
+        Check(At(2.1, lostBobber).Length == 0 && At(3.0, lostBobber).Length == 0,
+            "a lost bobber keeps its one-second grace period");
+        Check(At(3.1, lostBobber).Single().Kind == ActionKind.ReleaseLeft &&
+            cycle.Stage == FishingStage.Search &&
+            cycle.LastTransition?.Reason == FishingTransitionReason.FloatLost,
+            "a lost bobber still rolls back to searching");
+
+        // 鱼与水漂一起消失：水漂的 1 秒宽限先到，先回找鱼
+        cycle = new FishingCycle(options with { RangeDwell = 0 });
+        for (var index = 0; index <= 5; index++)
+            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+        At(.6, frame);
+        At(1.2, frame);
+        At(2.0, farDrag);
+        var bothMissing = farDrag with { Fish = null, Float = null };
+        At(2.1, bothMissing);
+        Check(At(3.1, bothMissing).Single().Kind == ActionKind.ReleaseLeft &&
+            cycle.Stage == FishingStage.Search &&
+            cycle.LastTransition?.Reason == FishingTransitionReason.FloatLost,
+            "losing both targets rolls back through the bobber grace period");
 
         // 低帧率下的确认改用时间制：原先「≥5 帧」在 3Hz 下永远凑不齐，会停住不动
         cycle = new FishingCycle(options with { RangeDwell = 0 });

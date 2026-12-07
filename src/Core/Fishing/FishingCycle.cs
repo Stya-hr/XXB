@@ -4,7 +4,8 @@ public enum FishingStage { Search, Align, Cast, Drag, Bite, Reel }
 public enum FishingTransitionReason
 {
     FishLocated, FishLost, CastDisabled, CastAligned, FloatLocated, FloatTimeout, FloatLost,
-    DragUnverified, DragAligned, DragLimit, DragFishLost, BiteDetected, BiteTimeout, NewCatch, ToolVisible, ReelTimeout
+    DragUnverified, DragAligned, DragLimit, DragFishLost, DragFishLostTimeout,
+    BiteDetected, BiteTimeout, NewCatch, ToolVisible, ReelTimeout
 }
 
 public readonly record struct FishingTransition(FishingTransitionReason Reason, TimeSpan StageElapsed, string? Evidence = null);
@@ -12,12 +13,19 @@ public enum ActionKind { Move, Forward, PressLeft, ReleaseLeft, ClickLeft, Click
 public readonly record struct FishingAction(ActionKind Kind, int X = 0, int Y = 0, bool ReelOnly = false);
 public readonly record struct FishingPoint(double X, double Y, int ClassId);
 public readonly record struct FishingFrame(FishingPoint? Fish, FishingPoint? Float, bool Bite,
-    bool Tool, bool RedLine, bool LowStamina = false, bool NewCatch = false, string? NewCatchCue = null);
+    bool Tool, bool RedLine, bool LowStamina = false, bool NewCatch = false, string? NewCatchCue = null)
+{
+    public FishCandidate? FishTarget { get; init; }
+}
 
 public sealed class FishingCycle(FishingOptions? settings = null)
 {
     private const int InitialDown = 750;
     private const int LostGraceMilliseconds = 1000;
+    /// <summary>拖漂中鱼消失后的监测窗口：窗口内鱼重新出现就继续拖漂，超时才放弃本次抛竿。</summary>
+    private const int DragLostMonitorMilliseconds = 1500;
+    /// <summary>鱼消失时按「最后位置到水漂的距离」放行的倍数：小于 1.5 倍到位阈值即松手等咬钩。</summary>
+    private const double DragLostReleaseFactor = 1.5;
     /// <summary>确认目标所需的观察跨度；低帧率下也能凑齐样本，替代原先「≥5 帧」的绝对帧数门槛。</summary>
     private const int ConfirmSpanMilliseconds = 400;
     /// <summary>确认目标时允许的命中点漂移上限（px）；超过视为在两条鱼/误检之间跳动。</summary>
@@ -39,6 +47,7 @@ public sealed class FishingCycle(FishingOptions? settings = null)
     private TimeSpan? fishLostSince;
     private TimeSpan? floatLostSince;
     private TimeSpan lastTick;
+    private FishCandidate? lastDragTarget;
     private double moveSeconds = .2;
     private bool centerAligned;
     private int moves;
@@ -134,12 +143,29 @@ public sealed class FishingCycle(FishingOptions? settings = null)
     }
 
     public bool IsAtDragArrival(FishingPoint target, FishingPoint? bobber)
+        => IsAtDragArrival(new FishCandidate(target, 0, 0, 0), bobber);
+
+    public bool IsAtDragArrival(FishCandidate target, FishingPoint? bobber)
     {
         if (!cast.ClosedLoop || bobber is not { ClassId: 1 } current)
             return false;
-        var (dx, dy) = DragOffset(target, current);
-        return Math.Sqrt(dx * dx + dy * dy) < cast.Arrival;
+        return EdgeDistance(target, current) <= cast.Arrival;
     }
+
+    /// <summary>检测框边缘到水漂的距离（框外距离，框内记 0）。</summary>
+    private static double EdgeDistance(FishCandidate target, FishingPoint bobber)
+    {
+        var dx = Math.Max(Math.Abs(bobber.X - target.Point.X) - target.Width / 2, 0);
+        var dy = Math.Max(Math.Abs(bobber.Y - target.Point.Y) - target.Height / 2, 0);
+        return Math.Sqrt(dx * dx + dy * dy);
+    }
+
+    /// <summary>
+    /// 鱼消失后，用「最后出现的位置」判断还能不能救：距离小于 1.5 倍到位阈值就松手等咬钩。
+    /// 与到位判定同一套度量（检测框边缘距离），阈值放宽以吸收鱼消失前最后几帧的移动。
+    /// </summary>
+    private bool WithinDragLostReach(FishCandidate last, FishingPoint bobber) =>
+        EdgeDistance(last, bobber) < cast.Arrival * DragLostReleaseFactor;
 
     private static (double X, double Y) DragOffset(FishingPoint target, FishingPoint bobber) =>
         (target.X + 30 - bobber.X, target.Y - 30 - bobber.Y);
@@ -220,20 +246,32 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                 return [new(ActionKind.ReleaseLeft)];
 
             case FishingStage.Drag:
-                if (frame.Fish.HasValue)
+                if (frame.Fish is { } seen)
+                {
                     fishLostSince = null;
+                    lastDragTarget = frame.FishTarget ?? new FishCandidate(seen, 0, 0, 0);
+                }
                 if (frame.Float.HasValue)
                     floatLostSince = null;
                 if (frame.Fish is not { } target || frame.Float is not { } bobber)
                 {
                     readySince = null;
-                    if (frame.Fish is null && LostFor(ref fishLostSince, now, LostGraceMilliseconds))
+                    if (frame.Fish is null)
                     {
-                        // 目标丢失不再退回找鱼：水漂已入水就地等待咬钩，否则才放弃本次抛竿
-                        var waitForBite = options.Reel && frame.Float.HasValue;
-                        Enter(waitForBite ? FishingStage.Bite : FishingStage.Search, now,
-                            waitForBite ? FishingTransitionReason.DragFishLost : FishingTransitionReason.FishLost);
-                        return [new(ActionKind.ReleaseLeft)];
+                        // 鱼消失：最后出现的位置若仍在 1.5n 内，说明这次拖漂其实已经贴到鱼了，
+                        // 松手就地等咬钩；否则按住原地监测 1.5 秒，鱼回来继续拖，超时才放弃本次抛竿。
+                        // 只认 id1 正常水漂（失败水漂 id2 等咬钩没有意义，见到位判定同一约束）。
+                        if (options.Reel && frame.Float is { ClassId: 1 } floatPos &&
+                            lastDragTarget is { } last && WithinDragLostReach(last, floatPos))
+                        {
+                            Enter(FishingStage.Bite, now, FishingTransitionReason.DragFishLost);
+                            return [new(ActionKind.ReleaseLeft)];
+                        }
+                        if (LostFor(ref fishLostSince, now, DragLostMonitorMilliseconds))
+                        {
+                            Enter(FishingStage.Search, now, FishingTransitionReason.DragFishLostTimeout);
+                            return [new(ActionKind.ReleaseLeft)];
+                        }
                     }
                     if (frame.Float is null && LostFor(ref floatLostSince, now, LostGraceMilliseconds))
                     {
@@ -248,10 +286,17 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                     Enter(options.Reel ? FishingStage.Bite : FishingStage.Search, now, FishingTransitionReason.DragUnverified);
                     return [new(ActionKind.Move, (int)dx, (int)dy), new(ActionKind.ReleaseLeft)];
                 }
-                if (IsAtDragArrival(target, bobber))
-                    readySince ??= now;
-                else
-                    readySince = null;
+                // 到位停留复核只看水漂类别：停留期间不发移动指令，距离不会自己变；
+                // 而距离在阈值附近抖动会让计时反复清零、永远松不了手（原版同一处只复核 id）。
+                if (readySince.HasValue)
+                {
+                    if (bobber.ClassId != 1)
+                        readySince = null;
+                }
+                else if (IsAtDragArrival(frame.FishTarget ?? new FishCandidate(target, 0, 0, 0), bobber))
+                {
+                    readySince = now;
+                }
 
                 if (readySince.HasValue)
                 {
@@ -336,6 +381,7 @@ public sealed class FishingCycle(FishingOptions? settings = null)
         entered = now;
         readySince = null;
         fishLostSince = floatLostSince = null;
+        lastDragTarget = null;
         moves = 0;
         centerAligned = false;
         if (stage == FishingStage.Search)

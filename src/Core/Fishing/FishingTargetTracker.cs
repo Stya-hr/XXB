@@ -1,6 +1,9 @@
 namespace XXB.Core.Fishing;
 
-public readonly record struct FishCandidate(FishingPoint Point, double Score, double Width, double Height);
+public readonly record struct FishCandidate(FishingPoint Point, double Score, double Width, double Height)
+{
+    public bool IsSchoolRepresentative { get; init; }
+}
 
 public sealed class FishingTargetTracker
 {
@@ -16,11 +19,14 @@ public sealed class FishingTargetTracker
     private TimeSpan challengeStarted;
     private TimeSpan challengerSeen;
     private int challengeObservations;
+    private bool targetIsSchool;
 
     public (double PreviousScore, double NewScore, TimeSpan LeadTime)? LastSwitch { get; private set; }
+    public FishCandidate? CurrentTarget => target;
+    public bool IsSchoolTarget => targetIsSchool;
 
     public FishingPoint? Select(IReadOnlyList<FishCandidate> candidates, TimeSpan now,
-        bool allowSwitch = true, Func<FishingPoint, bool>? isArriving = null)
+        bool allowSwitch = true, Func<FishCandidate, bool>? isArriving = null)
     {
         LastSwitch = null;
         if (target is not { } previous)
@@ -28,6 +34,7 @@ public sealed class FishingTargetTracker
             if (candidates.Count == 0)
                 return null;
             target = candidates.MaxBy(candidate => candidate.Score);
+            targetIsSchool = target.Value.IsSchoolRepresentative;
             targetSeen = now;
             return target.Value.Point;
         }
@@ -35,12 +42,12 @@ public sealed class FishingTargetTracker
         var matched = Associate(previous, candidates, now - targetSeen);
         if (matched is { } current)
         {
-            target = current;
+            target = current with { IsSchoolRepresentative = targetIsSchool };
             targetSeen = now;
         }
 
         var comparisonTarget = matched ?? previous;
-        if (!allowSwitch || matched is { } arrivingTarget && isArriving?.Invoke(arrivingTarget.Point) == true)
+        if (!allowSwitch || matched is { } arrivingTarget && isArriving?.Invoke(arrivingTarget) == true)
         {
             ResetChallenge();
             return matched?.Point;
@@ -60,6 +67,7 @@ public sealed class FishingTargetTracker
             {
                 LastSwitch = (comparisonTarget.Score, continued.Score, now - challengeStarted);
                 target = continued;
+                targetIsSchool = continued.IsSchoolRepresentative;
                 targetSeen = now;
                 ResetChallenge();
                 return continued.Point;
@@ -84,6 +92,7 @@ public sealed class FishingTargetTracker
     public void Reset()
     {
         target = null;
+        targetIsSchool = false;
         targetSeen = default;
         ResetChallenge();
         LastSwitch = null;

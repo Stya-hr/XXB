@@ -40,7 +40,7 @@ public sealed record FishingOptions
     public bool Stamina { get; init; } = true;
 }
 
-public sealed record CastMotionOptions(int DragSpeed = 1400, int Arrival = 50, int HoldMilliseconds = 300,
+public sealed record CastMotionOptions(int DragSpeed = 1400, int Arrival = 70, int HoldMilliseconds = 300,
     bool ClosedLoop = true);
 
 public sealed record FindFishOptions(int WaitSeconds = 0, int OverlapThreshold = 45, int TurnSpeed = 1400)

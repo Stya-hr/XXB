@@ -125,7 +125,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             Field("拖动修正系数 X", 10, 2000, o => (int)Math.Round(o.MouseScaleX * 100), (o, x) => o with { MouseScaleX = x / 100d }),
             Field("拖动修正系数 Y", 10, 2000, o => (int)Math.Round(o.MouseScaleY * 100), (o, x) => o with { MouseScaleY = x / 100d }),
             CastField("拖漂移动速度", 500, 5000, o => o.DragSpeed, (o, x) => o with { DragSpeed = x }, "px/s"),
-            CastField("拖动到位阈值", 10, 200, o => o.Arrival, (o, x) => o with { Arrival = x }),
+            CastField("鱼框边缘距离", 10, 200, o => o.Arrival, (o, x) => o with { Arrival = x }, "px"),
             CastField("拖漂到位停留", 0, 1500, o => o.HoldMilliseconds, (o, x) => o with { HoldMilliseconds = x }, "ms")
         ];
         DetectionFields =

@@ -388,30 +388,15 @@ public sealed class PreviewCanvas : FrameworkElement
         int centerDistancePixels)
     {
         minimumCount = Math.Max(1, minimumCount);
-        var distancePixels = Math.Max(1, centerDistancePixels);
-        var distanceSquared = (double)distancePixels * distancePixels;
-        var remaining = detections.Where(box => box.ClassId == 0).ToList();
-        var schools = new List<Rect>();
-        while (remaining.Count >= minimumCount)
-        {
-            var group = new List<DetectionBox> { remaining[^1] };
-            remaining.RemoveAt(remaining.Count - 1);
-            for (var i = 0; i < group.Count; i++)
-            for (var j = remaining.Count - 1; j >= 0; j--)
-            {
-                var box = remaining[j];
-                var dx = box.X - group[i].X;
-                var dy = box.Y - group[i].Y;
-                if (dx * dx + dy * dy >= distanceSquared)
-                    continue;
-                group.Add(box);
-                remaining.RemoveAt(j);
-            }
-            if (group.Count >= minimumCount)
-                schools.Add(new Rect(new Point(group.Min(box => box.Left), group.Min(box => box.Top)),
-                    new Point(group.Max(box => box.Right), group.Max(box => box.Bottom))));
-        }
-        return schools;
+        var candidates = detections.Where(box => box.ClassId == 0)
+            .Select(box => new FishCandidate(new(box.X, box.Y, 0), box.Score,
+                box.Right - box.Left, box.Bottom - box.Top))
+            .ToList();
+        return FishSchoolGrouping.Group(candidates, centerDistancePixels)
+            .Where(school => school.Members.Count >= minimumCount)
+            .Select(school => new Rect(new Point(school.Left, school.Top),
+                new Point(school.Right, school.Bottom)))
+            .ToList();
     }
 
     // 码头必须和沙滩、木栈道拉开色相，否则半透明叠加后两者混成一片黄，看不出码头在哪。
