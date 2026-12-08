@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Reflection;
 using System.Windows;
 using XXB.Desktop.Controls;
 using XXB.Desktop.Session;
@@ -16,6 +17,11 @@ public partial class MainWindow : WorkbenchWindow
     public MainWindow()
     {
         InitializeComponent();
+        // 版本号来自 Desktop.csproj 的 <Version>，与更新检查里显示的三段格式保持一致。
+        var version = Assembly.GetEntryAssembly()?.GetName().Version;
+        Title = version is null
+            ? "XXB"
+            : $"XXB {version.Major}.{version.Minor}.{Math.Max(version.Build, 0)}";
         DataContextChanged += OnDataContextChanged;
     }
 

@@ -10,6 +10,7 @@ namespace XXB.Desktop.Session;
 internal enum ModuleId { Fishing, Recognition }
 internal enum InferenceTask { Detection, LineSegmentation }
 internal enum Backend { CPU = 0, DirectML = 1, CUDA = 2, TensorRT = 3 }
+internal enum ScreenshotMethod { PrintWindow, WindowsGraphicsCapture }
 internal enum LogLevel { Normal, Warning, Error }
 
 internal sealed record WindowTarget(string Id, string Name);
@@ -32,6 +33,9 @@ internal interface IWorkbenchSession
     WindowTarget Target { get; }
     bool SafeMode { get; }
     bool RunAsAdministrator => false;
+    ScreenshotMethod CaptureMethod => ScreenshotMethod.PrintWindow;
+    string CaptureMethodStatus => "";
+    void SetCaptureMethod(ScreenshotMethod method) { }
     string ThemeModeKey => ThemeManager.DefaultKey;
     void SetThemeModeKey(string key) { }
     string AccentThemeKey => AccentThemeManager.DefaultKey;

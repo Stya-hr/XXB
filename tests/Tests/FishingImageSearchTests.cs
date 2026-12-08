@@ -83,6 +83,7 @@ internal static partial class Program
             TestFishingToolTabImage(vision);
             TestStaminaVision();
             TestNewCatchStopsRedLine(vision);
+            TestRedLineSegmentSlopeConsistency();
 
             foreach (var scale in new[] { .75, 1.35, 1.5 })
             {
@@ -176,6 +177,52 @@ internal static partial class Program
             "OCR text alone no longer triggers new-catch detection or suppresses red-line detection");
     }
 
+    private static void TestRedLineSegmentSlopeConsistency()
+    {
+        double[] straightSlopes = [.42, .44, .40, .43, .42, .41, .44, .40, .43];
+        double[] bentSlopes = [.42, .43, .40, .44, .85, 1.1, .12, -.2, -.55];
+        double[] noisyStraightSlopes = [.42, .44, double.NaN, .40, .43, .42, double.NaN, .41, .44];
+
+        Check(FishingVision.AreRedLineSegmentSlopesConsistent(straightSlopes, .42, looseSegments: 3),
+            "a straight red line is accepted when segment slopes agree");
+        Check(FishingVision.AreRedLineSegmentSlopesConsistent(noisyStraightSlopes, .42, looseSegments: 3),
+            "a straight red line tolerates up to three unsupported or noisy segments");
+        Check(!FishingVision.AreRedLineSegmentSlopesConsistent(bentSlopes, .42, looseSegments: 3),
+            "a red candidate with inconsistent segment slopes is rejected");
+
+        var templates = Path.Combine(AppContext.BaseDirectory, "assets", "templates");
+        using var vision = new FishingVision(templates);
+        var lineFrame = WithRedLine(CreateTextCapture("无提示", 30), 30);
+        Check(vision.Observe(lineFrame, FishingStage.Reel, null, null).RedLine,
+            "the complete red-line detector keeps a straight synthetic fishing line");
+        var fragmentedLineFrame = WithFragmentedRedLine(CreateTextCapture("无提示", 31), 31);
+        Check(vision.Observe(fragmentedLineFrame, FishingStage.Reel, null, null).RedLine,
+            "the complete red-line detector combines collinear red pixels across gaps");
+        var bentLineFrame = WithBentRedLine(CreateTextCapture("无提示", 32), 32);
+        Check(!vision.Observe(bentLineFrame, FishingStage.Reel, null, null).RedLine,
+            "the complete red-line detector rejects a bent line with inconsistent segment slopes");
+
+        var samplePaths = Environment.GetEnvironmentVariable("XXB_REDLINE_SAMPLE_PATHS");
+        if (!string.IsNullOrWhiteSpace(samplePaths))
+        {
+            using var sampleVision = new FishingVision(templates, reelEnabled: false);
+            var sequence = 33L;
+            var missedSamples = new List<string>();
+            foreach (var path in samplePaths.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var sample = ReadCapture(path, sequence++);
+                var detected = sampleVision.Observe(sample, FishingStage.Reel, null, null).RedLine;
+                Console.WriteLine($"Red-line sample {Path.GetFileName(path)}: {detected}");
+                if (detected)
+                    continue;
+
+                missedSamples.Add(Path.GetFileName(path));
+            }
+            Check(missedSamples.Count == 0,
+                $"all confirmed red-line samples are detected (missed: {string.Join(", ", missedSamples)})");
+        }
+    }
+
     private static CapturedFrame WithRedLine(CapturedFrame frame, long sequence)
     {
         const int startX = 450, startY = 630, steps = 330;
@@ -190,6 +237,56 @@ internal static partial class Program
             pixels[offset + 1] = 0;
             pixels[offset + 2] = 255;
             pixels[offset + 3] = 255;
+        }
+        return frame with { Sequence = sequence, Bgra = pixels };
+    }
+
+    private static CapturedFrame WithFragmentedRedLine(CapturedFrame frame, long sequence)
+    {
+        const int startX = 450, startY = 630, steps = 330;
+        var pixels = frame.Bgra.ToArray();
+        for (var step = 0; step <= steps; step++)
+        {
+            if (step % 40 >= 28)
+                continue;
+
+            for (var thickness = -1; thickness <= 1; thickness++)
+            {
+                var x = startX + step * 2 + thickness;
+                var y = startY - step + thickness;
+                var offset = (y * frame.Width + x) * 4;
+                pixels[offset] = 0;
+                pixels[offset + 1] = 0;
+                pixels[offset + 2] = 255;
+                pixels[offset + 3] = 255;
+            }
+        }
+        return frame with { Sequence = sequence, Bgra = pixels };
+    }
+
+    private static CapturedFrame WithBentRedLine(CapturedFrame frame, long sequence)
+    {
+        var vertices = new (int X, int Y)[]
+        {
+            (450, 630), (600, 570), (750, 450), (900, 420), (1050, 330)
+        };
+        var pixels = frame.Bgra.ToArray();
+        for (var segment = 0; segment < vertices.Length - 1; segment++)
+        {
+            var start = vertices[segment];
+            var end = vertices[segment + 1];
+            var steps = Math.Max(Math.Abs(end.X - start.X), Math.Abs(end.Y - start.Y));
+            for (var step = 0; step <= steps; step++)
+            for (var thickness = -1; thickness <= 1; thickness++)
+            {
+                var x = (int)Math.Round(start.X + (end.X - start.X) * step / (double)steps) + thickness;
+                var y = (int)Math.Round(start.Y + (end.Y - start.Y) * step / (double)steps) + thickness;
+                var offset = (y * frame.Width + x) * 4;
+                pixels[offset] = 0;
+                pixels[offset + 1] = 0;
+                pixels[offset + 2] = 255;
+                pixels[offset + 3] = 255;
+            }
         }
         return frame with { Sequence = sequence, Bgra = pixels };
     }

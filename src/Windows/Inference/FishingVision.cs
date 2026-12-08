@@ -8,6 +8,21 @@ namespace XXB.Windows.Inference;
 
 public sealed class FishingVision : IDisposable
 {
+    private const double RedLineSlopeToleranceRadians = Math.PI / 18;
+    private const double RedLineSlopeBoundaryToleranceRadians = Math.PI / 60;
+    private const int RedLinePointTolerance = 4;
+
+    private readonly record struct RedLineDetectionProfile(
+        int VoteThreshold, double ThetaResolution, double SlopeBoundaryToleranceRadians,
+        int MinimumCoverageSamples);
+
+    private static readonly RedLineDetectionProfile[] RedLineDetectionProfiles =
+    [
+        new(40, Math.PI / 180, 0, 28),
+        new(24, Math.PI / 180, RedLineSlopeBoundaryToleranceRadians, 26),
+        new(12, Math.PI / 360, RedLineSlopeBoundaryToleranceRadians, 24)
+    ];
+
     private readonly ReelVisionOptions options;
     private string? newCatchDialogueCue;
     public static readonly WindowRegion ToolLabelRegion = new(1774, 885, 114, 60);
@@ -202,60 +217,218 @@ public sealed class FishingVision : IDisposable
         // 放到 100 才能吃进橙红；亮度提到 195 是为了把橙色天空和水面（V 200–240）挡在外面。
         Cv2.InRange(hsv, new Scalar(ReelVisionOptions.MinimumRedLineHue, 100, 195),
             new Scalar(lowHueEnd, 255, 255), low);
-        Cv2.BitwiseOr(high, low, high);
-        if (Cv2.CountNonZero(high) == 0)
+        if (HasRedLineMask(high, options) || HasRedLineMask(low, options))
+            return true;
+
+        using var combined = new Mat();
+        Cv2.BitwiseOr(high, low, combined);
+        return HasRedLineMask(combined, options);
+    }
+
+    private static bool HasRedLineMask(Mat red, ReelVisionOptions options)
+    {
+        if (Cv2.CountNonZero(red) == 0)
             return false;
         using var dilated = new Mat();
         using var kernel = Cv2.GetStructuringElement(MorphShapes.Rect, new Size(3, 3));
-        Cv2.Dilate(high, dilated, kernel);
-        var lines = Cv2.HoughLinesP(dilated, 1, Math.PI / 180, 40, 200, 25);
-        if (lines.Length == 0)
-            return false;
-        // 鱼线必有斜率，先剔掉水平线与近竖直线再取最长，避免选到水面边界或窗口边框。
-        var slanted = lines.Where(segment =>
+        Cv2.Dilate(red, dilated, kernel);
+        using var lineCorridor = new Mat(red.Rows, red.Cols, MatType.CV_8UC1, new Scalar(0));
+        using var candidatePixels = new Mat();
+        using var nonzero = new Mat();
+
+        foreach (var profile in RedLineDetectionProfiles)
         {
-            var span = Math.Abs(segment.P2.X - segment.P1.X);
-            if (span == 0)
-                return false;
-            var rise = Math.Abs(segment.P2.Y - segment.P1.Y);
-            var slope = rise / (double)span;
-            return slope >= ReelVisionOptions.MinimumRedLineSlope &&
-                slope <= ReelVisionOptions.MaximumRedLineSlope;
-        }).ToArray();
-        if (slanted.Length == 0)
+            var lines = Cv2.HoughLines(dilated, 1, profile.ThetaResolution, profile.VoteThreshold);
+            var candidates = lines
+                .Where(line => IsRedLineSlopeInRange(GetLineSlope(line), profile.SlopeBoundaryToleranceRadians))
+                .Take(128)
+                .ToArray();
+            foreach (var line in candidates)
+            {
+                lineCorridor.SetTo(new Scalar(0));
+                var theta = (double)line.Theta;
+                var normalX = Math.Cos(theta);
+                var normalY = Math.Sin(theta);
+                var directionX = normalY;
+                var directionY = -normalX;
+                var reach = 2 * Math.Sqrt(red.Cols * (double)red.Cols + red.Rows * (double)red.Rows);
+                var centerX = line.Rho * normalX;
+                var centerY = line.Rho * normalY;
+                var start = new Point(
+                    (int)Math.Round(centerX - directionX * reach),
+                    (int)Math.Round(centerY - directionY * reach));
+                var end = new Point(
+                    (int)Math.Round(centerX + directionX * reach),
+                    (int)Math.Round(centerY + directionY * reach));
+                Cv2.Line(lineCorridor, start, end, new Scalar(255), RedLinePointTolerance * 2 + 1);
+                Cv2.BitwiseAnd(red, lineCorridor, candidatePixels);
+                Cv2.FindNonZero(candidatePixels, nonzero);
+                nonzero.GetArray(out Point[] matchedPixels);
+                var segmentCount = Math.Clamp(options.LineSegments, 2, 30);
+                var segmentPoints = PartitionPointsByImageSegment(matchedPixels, red.Rows, segmentCount);
+                var points = segmentPoints.SelectMany(segment => segment).ToArray();
+                if (HasCollinearRedPixelSupport(
+                    red, points, GetLineSlope(line), options, profile.MinimumCoverageSamples))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasCollinearRedPixelSupport(
+        Mat red, IReadOnlyList<Point> candidatePoints, double candidateSlope, ReelVisionOptions options,
+        int minimumCoverageSamples)
+    {
+        var segmentCount = Math.Clamp(options.LineSegments, 2, 30);
+        var allowedOutliers = Math.Max(0, options.LooseSegments);
+        var minimumSupportedSegments = Math.Min(segmentCount, Math.Max(4, allowedOutliers + 1));
+        if (candidatePoints.Count < minimumSupportedSegments * options.SegmentPixels)
             return false;
-        var line = slanted.MaxBy(segment => (segment.P2 - segment.P1).DotProduct(segment.P2 - segment.P1));
-        var dx = line.P2.X - line.P1.X;
-        var dy = line.P2.Y - line.P1.Y;
-        var length = Math.Sqrt(dx * dx + dy * dy);
-        if (length < 1)
+
+        var fittedSlope = EstimateSlope(candidatePoints);
+        if (!double.IsFinite(fittedSlope) ||
+            Math.Abs(Math.Atan(fittedSlope) - Math.Atan(candidateSlope)) > RedLineSlopeToleranceRadians)
             return false;
-        int CrossSection(int sample, int count, int radius)
+
+        var meanX = candidatePoints.Average(point => (double)point.X);
+        var meanY = candidatePoints.Average(point => (double)point.Y);
+        var intercept = meanY - fittedSlope * meanX;
+        var normalLength = Math.Sqrt(1 + fittedSlope * fittedSlope);
+        var inlierPoints = candidatePoints
+            .Where(point => Math.Abs(point.Y - (fittedSlope * point.X + intercept)) / normalLength <= 4)
+            .ToArray();
+        if (inlierPoints.Length < minimumSupportedSegments * options.SegmentPixels ||
+            inlierPoints.Length < candidatePoints.Count * 0.7)
+            return false;
+
+        fittedSlope = EstimateSlope(inlierPoints);
+        if (!IsRedLineSlopeInRange(fittedSlope, RedLineSlopeBoundaryToleranceRadians))
+            return false;
+
+        meanX = inlierPoints.Average(point => (double)point.X);
+        meanY = inlierPoints.Average(point => (double)point.Y);
+        var scale = Math.Sqrt(1 + fittedSlope * fittedSlope);
+        var directionX = 1 / scale;
+        var directionY = fittedSlope / scale;
+        var projections = inlierPoints
+            .Select(point => (point.X - meanX) * directionX + (point.Y - meanY) * directionY)
+            .Order()
+            .ToArray();
+        var first = projections[Math.Min(projections.Length - 1, projections.Length / 100)];
+        var last = projections[Math.Max(0, projections.Length - 1 - projections.Length / 100)];
+        var span = last - first;
+        if (span < 150)
+            return false;
+
+        var segmentPoints = PartitionPointsByImageSegment(inlierPoints, red.Rows, segmentCount);
+        var segmentSlopes = segmentPoints
+            .Select(points => points.Count < options.SegmentPixels ? double.NaN : EstimateSlope(points))
+            .ToArray();
+        if (segmentSlopes.Count(double.IsFinite) < minimumSupportedSegments)
+            return false;
+        if (!AreRedLineSegmentSlopesConsistent(segmentSlopes, fittedSlope, options.LooseSegments))
+            return false;
+
+        int CrossSection(double projection, int radius)
         {
-            var centerX = line.P1.X + dx * sample / (count + 1d);
-            var centerY = line.P1.Y + dy * sample / (count + 1d);
+            var centerX = meanX + directionX * projection;
+            var centerY = meanY + directionY * projection;
             var filled = 0;
             for (var offset = -radius; offset <= radius; offset++)
             {
-                var x = (int)Math.Round(centerX - dy / length * offset);
-                var y = (int)Math.Round(centerY + dx / length * offset);
-                if (x >= 0 && x < high.Cols && y >= 0 && y < high.Rows && high.At<byte>(y, x) != 0)
+                var x = (int)Math.Round(centerX - directionY * offset);
+                var y = (int)Math.Round(centerY + directionX * offset);
+                if (x >= 0 && x < red.Cols && y >= 0 && y < red.Rows && red.At<byte>(y, x) != 0)
                     filled++;
             }
             return filled;
         }
-        if (Enumerable.Range(1, 9).Select(sample => CrossSection(sample, 9, 10)).Order().ElementAt(4) > options.RedLineThicknessThreshold ||
-            Enumerable.Range(1, 40).Count(sample => CrossSection(sample, 40, 2) > 0) < 28)
+
+        var thickness = Enumerable.Range(1, 9)
+            .Select(sample => CrossSection(first + span * sample / 10, 10))
+            .Order()
+            .ElementAt(4);
+        if (thickness > options.RedLineThicknessThreshold)
             return false;
 
-        using var nonzero = new Mat();
-        Cv2.FindNonZero(high, nonzero);
-        nonzero.GetArray(out Point[] points);
-        var segments = new int[Math.Clamp(options.LineSegments, 2, 30)];
-        var segmentHeight = Math.Max(1, image.Height / segments.Length);
+        var coverage = Enumerable.Range(1, 40)
+            .Count(sample => CrossSection(first + span * sample / 41, 2) > 0);
+        return coverage >= minimumCoverageSamples;
+    }
+
+    private static List<Point>[] PartitionPointsByImageSegment(
+        IReadOnlyList<Point> points, int imageHeight, int segmentCount)
+    {
+        var segments = Enumerable.Range(0, segmentCount)
+            .Select(_ => new List<Point>())
+            .ToArray();
+        var segmentHeight = imageHeight / (double)segmentCount;
         foreach (var point in points)
-            if (Math.Abs((point.X - line.P1.X) * dy - (point.Y - line.P1.Y) * dx) <= 8 * length)
-                segments[Math.Min(segments.Length - 1, point.Y / segmentHeight)]++;
-        return segments.Count(count => count >= options.SegmentPixels) > options.LooseSegments;
+        {
+            var segment = Math.Clamp((int)(point.Y / segmentHeight), 0, segmentCount - 1);
+            segments[segment].Add(point);
+        }
+        return segments;
+    }
+
+    private static double GetLineSlope(LineSegmentPolar line)
+    {
+        var sine = Math.Sin(line.Theta);
+        return Math.Abs(sine) < 1e-9 ? double.PositiveInfinity : -Math.Cos(line.Theta) / sine;
+    }
+
+    private static bool IsRedLineSlopeInRange(double slope, double toleranceRadians)
+    {
+        if (!double.IsFinite(slope))
+            return false;
+        var angle = Math.Atan(Math.Abs(slope));
+        var minimumAngle = Math.Atan(ReelVisionOptions.MinimumRedLineSlope);
+        var maximumAngle = Math.Atan(ReelVisionOptions.MaximumRedLineSlope);
+        return angle >= minimumAngle - toleranceRadians &&
+            angle <= maximumAngle + toleranceRadians;
+    }
+
+    internal static bool AreRedLineSegmentSlopesConsistent(
+        IReadOnlyList<double> segmentSlopes, double candidateSlope, int looseSegments)
+    {
+        var referenceAngle = Math.Atan(candidateSlope);
+        var supported = 0;
+        var consistent = 0;
+        foreach (var slope in segmentSlopes)
+        {
+            if (!double.IsFinite(slope))
+                continue;
+
+            supported++;
+            if (Math.Abs(Math.Atan(slope) - referenceAngle) <= RedLineSlopeToleranceRadians)
+                consistent++;
+        }
+
+        var allowedOutliers = Math.Max(0, looseSegments);
+        var unsupported = segmentSlopes.Count - supported;
+        return consistent > allowedOutliers &&
+            consistent >= supported - allowedOutliers &&
+            unsupported <= allowedOutliers;
+    }
+
+    private static double EstimateSlope(IReadOnlyList<Point> points)
+    {
+        var meanX = points.Average(point => (double)point.X);
+        var meanY = points.Average(point => (double)point.Y);
+        double varianceX = 0;
+        double varianceY = 0;
+        double covariance = 0;
+        foreach (var point in points)
+        {
+            var x = point.X - meanX;
+            var y = point.Y - meanY;
+            varianceX += x * x;
+            varianceY += y * y;
+            covariance += x * y;
+        }
+
+        var angle = Math.Atan2(2 * covariance, varianceX - varianceY) / 2;
+        return Math.Tan(angle);
     }
 }

@@ -45,6 +45,28 @@
                             </Grid>
                         </Border>
                         <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="12,14">
+                            <Grid AutomationProperties.AutomationId="SettingsCapture">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="100" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="截图方式" Style="{StaticResource SectionTitle}"
+                                           VerticalAlignment="Top" Margin="0,1,12,0" />
+                                <StackPanel Grid.Column="1">
+                                    <ComboBox MinWidth="220" HorizontalAlignment="Left"
+                                              ItemsSource="{Binding CaptureMethodChoices}"
+                                              SelectedIndex="{Binding CaptureMethodIndex, Mode=TwoWay}"
+                                              ItemContainerStyle="{StaticResource PickerItem}"
+                                              AutomationProperties.Name="截图方式"
+                                              AutomationProperties.AutomationId="CaptureMethodSelector" />
+                                    <TextBlock Text="{Binding CaptureMethodStatus}"
+                                               Style="{StaticResource Supporting}" TextWrapping="Wrap"
+                                               Margin="0,6,0,0"
+                                               AutomationProperties.AutomationId="CaptureMethodStatus" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                        <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="12,14">
                             <Grid AutomationProperties.AutomationId="SettingsAppearance">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="100" />

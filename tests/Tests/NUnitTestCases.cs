@@ -44,6 +44,7 @@ internal enum NUnitTestCase
     FishingImageSearch,
     FishingNewCatchOcr,
     RecordedFrames,
+    FishingRedLineSlopeConsistency,
     NvidiaGpuCompatibility,
     FishingDetectionLoop
 }
@@ -174,6 +175,9 @@ internal static partial class Program
                 if (arguments.Length < 2)
                     throw new ArgumentException("Recorded-frame tests require an asset directory and at least one frame path.");
                 TestRecordedFrames(Path.GetFullPath(arguments[0]), arguments[1..]);
+                break;
+            case NUnitTestCase.FishingRedLineSlopeConsistency:
+                TestRedLineSegmentSlopeConsistency();
                 break;
             case NUnitTestCase.NvidiaGpuCompatibility:
                 TestNvidiaGpuCompatibility();
@@ -380,6 +384,11 @@ public sealed class NUnitTestCases
     [TestCaseSource(nameof(RecordedFrameCases))]
     public void RecordedFrames_match_expected_vision_results(string[] paths) =>
         Run(NUnitTestCase.RecordedFrames, [Path.Combine(AppContext.BaseDirectory, "assets"), .. paths]);
+
+    [Test]
+    [Category("Vision")]
+    public void FishingRedLine_rejects_inconsistent_segment_slopes() =>
+        Run(NUnitTestCase.FishingRedLineSlopeConsistency);
 
     private static IEnumerable<TestCaseData> RecordedFrameCases()
     {

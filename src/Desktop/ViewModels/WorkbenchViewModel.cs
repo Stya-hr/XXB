@@ -271,6 +271,18 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         }
     }
     public IReadOnlyList<ThemeModeChoice> ThemeModeChoices => ThemeManager.Choices;
+    public IReadOnlyList<string> CaptureMethodChoices { get; } =
+        ["PrintWindow", "Windows Graphics Capture (WGC)"];
+    public int CaptureMethodIndex
+    {
+        get => (int)session.CaptureMethod;
+        set
+        {
+            if (Enum.IsDefined((ScreenshotMethod)value))
+                session.SetCaptureMethod((ScreenshotMethod)value);
+        }
+    }
+    public string CaptureMethodStatus => session.CaptureMethodStatus;
     public string ThemeModeKey
     {
         get => session.ThemeModeKey;

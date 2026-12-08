@@ -47,7 +47,6 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         store = storage ?? PortableStore.ForApplication();
         ModelCatalog = modelCatalog ?? new YoloModelCatalog(Path.Combine(AppContext.BaseDirectory, "assets"),
             Path.Combine(store.DataDirectory, "models"));
-        capture = new SharedCapture(new PrintWindowCapture());
         timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         timer.Tick += (_, _) =>
         {
@@ -90,7 +89,10 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
                 Fish = settings.Fish ?? Settings.Default.Fish,
                 Line = settings.Line ?? Settings.Default.Line,
                 Fishing = fishing,
-                LogRetentionDays = Math.Clamp(settings.LogRetentionDays, 0, 3650)
+                LogRetentionDays = Math.Clamp(settings.LogRetentionDays, 0, 3650),
+                CaptureMethod = Enum.IsDefined(settings.CaptureMethod)
+                    ? settings.CaptureMethod
+                    : ScreenshotMethod.PrintWindow
             };
             totals = settings.CreatureTotals ?? store.Read<Dictionary<string, int>>(CountsFile) ?? [];
             var migratedModels = MigrateModelNames(settings);
@@ -102,6 +104,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         {
             Log(LogLevel.Error, "数据", error.Message);
         }
+        capture = new SharedCapture(CreateCapture(settings.CaptureMethod));
         CleanupLogsIfNeeded();
         RefreshTargets();
         LoadPreviewPreferences();
@@ -116,6 +119,24 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     public WindowTarget Target { get; private set; } = Default;
     public bool SafeMode => settings.SafeMode;
     public bool RunAsAdministrator => settings.RunAsAdministrator;
+    public ScreenshotMethod CaptureMethod => settings.CaptureMethod;
+    public string CaptureMethodStatus
+    {
+        get
+        {
+            var latest = capture.Latest;
+            if (settings.CaptureMethod == ScreenshotMethod.WindowsGraphicsCapture)
+            {
+                if (!WgcCapture.IsSupported)
+                    return WgcCapture.UnsupportedReason;
+
+                var status = latest.Reason ?? "当前选择：Windows Graphics Capture (WGC)";
+                return $"{status}；{WgcCapture.BorderSuppressionStatus}";
+            }
+
+            return latest.Reason ?? "当前选择：PrintWindow";
+        }
+    }
     public string ThemeModeKey => ThemeManager.GetKey(settings.ThemeModeKey);
     public string AccentThemeKey => AccentThemeManager.Get(settings.AccentThemeKey).Key;
     public bool HasCatalogEditor => true;
@@ -179,7 +200,10 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         SaveSettings();
     }
 
-    public bool IsRegionFrameCurrent(CapturedFrame frame) => PrintWindowCapture.MatchesClient(frame);
+    public bool IsRegionFrameCurrent(CapturedFrame frame) =>
+        settings.CaptureMethod == ScreenshotMethod.WindowsGraphicsCapture
+            ? WgcCapture.MatchesWindow(frame)
+            : PrintWindowCapture.MatchesClient(frame);
 
     public string? ApplyRegion(RecognitionRegion kind, WindowRegion region)
     {
@@ -229,6 +253,21 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         settings = settings with { RunAsAdministrator = enabled };
         SaveSettings();
         Log(LogLevel.Normal, "设置", enabled ? "已开启管理员启动" : "已关闭管理员启动");
+    }
+
+    public void SetCaptureMethod(ScreenshotMethod method)
+    {
+        if (disposed || !Enum.IsDefined(method) || CaptureMethod == method)
+            return;
+
+        settings = settings with { CaptureMethod = method };
+        captureIssue = null;
+        capture.ReplaceCapture(CreateCapture(method));
+        SaveSettings();
+        if (method == ScreenshotMethod.WindowsGraphicsCapture && !WgcCapture.IsSupported)
+            Log(LogLevel.Error, "截图", WgcCapture.UnsupportedReason);
+        else
+            Log(LogLevel.Normal, "截图", $"已切换到{(method == ScreenshotMethod.WindowsGraphicsCapture ? "Windows Graphics Capture (WGC)" : "PrintWindow")}");
     }
 
     public void SetLogCleanupEnabled(bool enabled)
@@ -606,8 +645,15 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
                 Log(LogLevel.Warning, "截图", captureIssue);
             else if (latest.Frame is not null)
                 Log(LogLevel.Normal, "截图", "目标窗口已连接");
+            Notify();
         }
     }
+
+    private static IWindowCapture CreateCapture(ScreenshotMethod method) => method switch
+    {
+        ScreenshotMethod.WindowsGraphicsCapture => new WgcCapture(),
+        _ => new PrintWindowCapture()
+    };
 
     private const string PreviewFile = "config/preview.json";
 
@@ -791,7 +837,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         Dictionary<string, int>? CreatureTotals = null, bool RunAsAdministrator = false, string? SelectedFishingTemplate = null,
         ModuleHotkey? FishingHotkey = null, ModuleHotkey? RecognitionHotkey = null, string? AccentThemeKey = null,
         string? ThemeModeKey = null, bool LogCleanupEnabled = true, int LogRetentionDays = 0,
-        bool OpenSourceNoticeSeen = false)
+        bool OpenSourceNoticeSeen = false, ScreenshotMethod CaptureMethod = ScreenshotMethod.PrintWindow)
     {
         public static Settings Default { get; } = new(null, false, DefaultOcrRegion,
             new(Backend.DirectML, 50), new(Backend.DirectML, 50));

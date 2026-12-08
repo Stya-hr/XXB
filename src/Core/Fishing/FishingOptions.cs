@@ -78,7 +78,7 @@ public sealed record ReelVisionOptions(int BiteThreshold = 80, int LineSegments 
     public const double MinimumRedLineSlope = 0.15;
     public const double MaximumRedLineSlope = 1.5;
 
-    public int RedLineThicknessThreshold { get; init; } = 6;
+    public int RedLineThicknessThreshold { get; init; } = 8;
     public int RedLineClickCount { get; init; } = 1;
     public int RedLineClickHoldMilliseconds { get; init; } = 50;
     public int RedLineClickIntervalMilliseconds { get; init; } = 60;

@@ -37,6 +37,8 @@ internal sealed class PreviewSession : IWorkbenchSession
     public WindowTarget Target { get; private set; }
     public bool SafeMode { get; private set; } = true;
     public bool RunAsAdministrator { get; private set; }
+    public ScreenshotMethod CaptureMethod { get; private set; }
+    public string CaptureMethodStatus => $"当前选择：{CaptureMethodLabel(CaptureMethod)}";
     public string ThemeModeKey { get; private set; } = ThemeManager.DefaultKey;
     public string AccentThemeKey { get; private set; } = AccentThemeManager.DefaultKey;
     public bool PreviewVisible { get; private set; }
@@ -160,6 +162,15 @@ internal sealed class PreviewSession : IWorkbenchSession
         Notify("设置", enabled ? "已开启管理员启动" : "已关闭管理员启动");
     }
 
+    public void SetCaptureMethod(ScreenshotMethod method)
+    {
+        if (!Enum.IsDefined(method) || CaptureMethod == method)
+            return;
+
+        CaptureMethod = method;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
     public void SetLogCleanupEnabled(bool enabled)
     {
         if (LogCleanupEnabled == enabled)
@@ -230,4 +241,10 @@ internal sealed class PreviewSession : IWorkbenchSession
             logs.RemoveAt(logs.Count - 1);
         LogAdded?.Invoke(entry);
     }
+
+    private static string CaptureMethodLabel(ScreenshotMethod method) => method switch
+    {
+        ScreenshotMethod.WindowsGraphicsCapture => "Windows Graphics Capture (WGC)",
+        _ => "PrintWindow"
+    };
 }
