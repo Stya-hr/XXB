@@ -81,6 +81,7 @@ internal sealed partial class WorkbenchViewModel
             var steps = new List<string>(5);
             if (options.AutoPatrol)
                 steps.Add(options.PatrolMethod == PatrolMethod.Coastline ? "海岸环行" : "白线巡线");
+            if (options.AutoPatrol && options.Sprint) steps.Add("奔跑");
             if (options.AutoFind) steps.Add("找鱼");
             if (options.Cast) steps.Add("抛竿");
             if (options.Reel) steps.Add("收线");
@@ -124,6 +125,7 @@ internal sealed partial class WorkbenchViewModel
             Compare("寻路 · 推理设备", now.Line.Backend, saved.Line.Backend);
             Compare("海岸环行 · YOLO 模型", now.Options.Coastline.Model, saved.Options.Coastline.Model);
             Compare("寻路功能开关", now.Options.AutoPatrol, saved.Options.AutoPatrol);
+            Compare("奔跑功能开关", now.Options.Sprint, saved.Options.Sprint);
             Compare("找鱼功能开关", now.Options.AutoFind, saved.Options.AutoFind);
             Compare("抛竿功能开关", now.Options.Cast, saved.Options.Cast);
             Compare("拉线功能开关", now.Options.Reel, saved.Options.Reel);

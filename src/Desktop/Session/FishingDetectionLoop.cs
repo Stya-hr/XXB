@@ -3,6 +3,7 @@ using XXB.Core.Abstractions;
 using XXB.Core.Fishing;
 using XXB.Core.Runtime;
 using XXB.Windows.Inference;
+using XXB.Windows.Input;
 
 namespace XXB.Desktop.Session;
 
@@ -17,6 +18,8 @@ internal sealed record FishingDetectionRequest
     public bool DetectLine { get; init; }
     public bool DetectCoast { get; init; }
     public bool ListenForBite { get; init; }
+    /// <summary>寻路移动中需要按住左 Shift：本线程每轮采样物理按键状态，供主循环补按。</summary>
+    public bool SprintPatrol { get; init; }
     public bool DetectNavigationTab { get; init; }
     public bool ShowPreview { get; init; }
     public float FishThreshold { get; init; }
@@ -51,7 +54,8 @@ internal sealed record FishingDetectionSnapshot(
     TimeSpan? BiteRecognitionElapsed,
     bool? NavigationTabVisible,
     TimeSpan NavigationTabCheckedAt,
-    string? ModelError);
+    string? ModelError,
+    bool SprintHeld = false);
 
 /// <summary>
 /// 独立的钓鱼检测线程：持续消费最新采集帧，完成鱼检测、白线/海岸分割、咬钩识别与 Tab OCR，
@@ -249,7 +253,8 @@ internal sealed class FishingDetectionLoop : IDisposable
 
         return new FishingDetectionSnapshot(frame.Sequence, Stopwatch.GetTimestamp(), producedAt, frame,
             detections, lineTask.Result, coastTask.Result, observation, patrolPreview, current.SearchRegion,
-            line?.Model is not null, biteElapsed, navigationTabVisible, navigationTabCheckedAt, modelError);
+            line?.Model is not null, biteElapsed, navigationTabVisible, navigationTabCheckedAt, modelError,
+            current.SprintPatrol && FishingInput.IsLeftShiftHeld());
     }
 
     /// <summary>

@@ -345,6 +345,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public IReadOnlyList<FishingField> WhiteLineFields { get; }
     public IReadOnlyList<FishingField> CoastlineFields { get; }
     public bool AutoPatrol { get => session.FishingOptions.AutoPatrol; set => session.SetFishingOptions(session.FishingOptions with { AutoPatrol = value }); }
+    public bool Sprint { get => session.FishingOptions.Sprint; set => session.SetFishingOptions(session.FishingOptions with { Sprint = value }); }
     public bool AutoFind { get => session.FishingOptions.AutoFind; set => session.SetFishingOptions(session.FishingOptions with { AutoFind = value }); }
     public bool AutoCast { get => session.FishingOptions.Cast; set => session.SetFishingOptions(session.FishingOptions with { Cast = value }); }
     public bool AutoReel { get => session.FishingOptions.Reel; set => session.SetFishingOptions(session.FishingOptions with { Reel = value }); }
@@ -644,6 +645,7 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     }
     public string FishingEnabledSteps => owner.FishingEnabledSteps;
     public bool AutoPatrol { get => owner.AutoPatrol; set => owner.AutoPatrol = value; }
+    public bool Sprint { get => owner.Sprint; set => owner.Sprint = value; }
     public bool AutoFind { get => owner.AutoFind; set => owner.AutoFind = value; }
     public bool AutoCast { get => owner.AutoCast; set => owner.AutoCast = value; }
     public bool AutoReel { get => owner.AutoReel; set => owner.AutoReel = value; }

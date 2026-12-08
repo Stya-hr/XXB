@@ -276,6 +276,10 @@ internal static partial class Program
         Check(options.StaminaVision.Region == new WindowRegion(1, 2, 30, 40) &&
             JsonSerializer.SerializeToElement(options.StaminaVision).EnumerateObject().Select(property => property.Name).SequenceEqual(["Region"]),
             "legacy stamina thresholds are ignored and the detection region loads");
+        Check(!new FishingOptions().Sprint &&
+            JsonSerializer.Deserialize<FishingOptions>("""{"Sprint":true}""")!.Sprint &&
+            JsonSerializer.Deserialize<FishingOptions>("""{"AutoPatrol":false}""")!.Sprint == false,
+            "the sprint switch defaults off and round-trips through settings json");
         var cycle = new FishingCycle(options);
         var fish = new FishingPoint(960, 400, 0);
         var frame = new FishingFrame(fish, null, false, false, false);
@@ -915,7 +919,8 @@ internal static partial class Program
         var patrol = new CoastlinePatrol(options);
         Check(patrol.Update(sample, TimeSpan.Zero, false).Keys == MovementKeys.None, "confirm shore before moving");
         patrol.Update(sample, TimeSpan.FromSeconds(.1), false);
-        Check(patrol.Update(sample, TimeSpan.FromSeconds(.2), false).Keys == MovementKeys.Right, "follow confirmed shore");
+        Check(patrol.Update(sample, TimeSpan.FromSeconds(.2), false) is
+            { Keys: MovementKeys.Right, DockDetour: false }, "follow confirmed shore");
         Check(patrol.Update(sample with { Gap = 70 }, TimeSpan.FromSeconds(.3), false).Keys ==
             (MovementKeys.Back | MovementKeys.Right), "follow a clear diagonal while increasing distance");
         var leftPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Left });
@@ -952,6 +957,15 @@ internal static partial class Program
             patrol.Update(dock, TimeSpan.FromSeconds(3), false).Keys == MovementKeys.Right &&
             patrol.Update(dock, TimeSpan.FromSeconds(6), false).Keys == MovementKeys.Forward &&
             patrol.Update(dock, TimeSpan.FromSeconds(9), false).Keys == MovementKeys.None, "replay dock bypass and cooldown");
+        var dockReplay = new CoastlinePatrol(options);
+        dockReplay.Update(dock, TimeSpan.FromSeconds(1), false);
+        dockReplay.Update(dock, TimeSpan.FromSeconds(1.1), false);
+        var dockBack = dockReplay.Update(dock, TimeSpan.FromSeconds(1.2), false);
+        var dockSide = dockReplay.Update(dock, TimeSpan.FromSeconds(3), false);
+        var dockForward = dockReplay.Update(dock, TimeSpan.FromSeconds(6), false);
+        var dockWait = dockReplay.Update(dock, TimeSpan.FromSeconds(9), false);
+        Check(dockBack.DockDetour && dockSide.DockDetour && dockForward.DockDetour && dockWait.DockDetour,
+            "dock bypass legs opt out of sprinting");
         Check(patrol.Update(stuck, TimeSpan.FromSeconds(9.1), false).Stop, "interrupt dock sequence when stuck");
         var dockOnLeft = sample with { LeftDockInLane = true };
         leftPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Left });

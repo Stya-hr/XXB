@@ -98,6 +98,26 @@ internal sealed partial class WorkingSession
             currentCaptureDelay = requestedDelay;
             capture.SetFrameDelay(requestedDelay);
         }
+        long sprintPressedAt = 0;
+        // 奔跑：检测线程每轮采样左 Shift 的物理状态，这里只在「该按却没按」时补按，两次补按间隔 ≥1 秒。
+        void SetSprint(bool wanted, CapturedFrame frame, FishingDetectionSnapshot snapshot)
+        {
+            if (!wanted || SafeMode || !FishingInput.IsForeground(frame))
+            {
+                input.ReleaseSprint();
+                sprintPressedAt = 0;
+                return;
+            }
+
+            // 观测帧早于上次按键时状态未知，先等一帧新数据，避免连按。
+            if (snapshot.SprintHeld || snapshot.CapturedAt <= sprintPressedAt)
+                return;
+            if (sprintPressedAt != 0 &&
+                Stopwatch.GetElapsedTime(sprintPressedAt) < TimeSpan.FromSeconds(1))
+                return;
+            input.PressSprint();
+            sprintPressedAt = Stopwatch.GetTimestamp();
+        }
         try
         {
             while (true)
@@ -159,6 +179,7 @@ internal sealed partial class WorkingSession
                     DetectLine = needPatrol && !navigationTabRecovery && !useCoast && line is not null,
                     DetectCoast = needPatrol && !navigationTabRecovery && useCoast && line is not null,
                     ListenForBite = listen,
+                    SprintPatrol = options.Sprint && needPatrol && navigationTabMissingSince is null && !SafeMode,
                     DetectNavigationTab = checkNavigationTab,
                     ShowPreview = showPreview,
                     FishThreshold = frameStage == FishingStage.Drag
@@ -331,6 +352,9 @@ internal sealed partial class WorkingSession
                         previousCoastAction = default;
                         searchCooldown = now + TimeSpan.FromSeconds(30);
                     }
+                    // 只在真的在按方向键巡路时奔跑：站着确认海岸、绕码头流程、停手看鱼都不按。
+                    SetSprint(options.Sprint && !decision.Stop && decision.Keys != MovementKeys.None &&
+                        !decision.DockDetour, frame, snapshot);
                     SetPhase(ModuleId.Fishing, decision.Phase);
                 }
                 else if (patrol is not null || coastPatrolActive)
@@ -345,6 +369,13 @@ internal sealed partial class WorkingSession
                     detector.ResetMotion();
                     previousCoastAction = default;
                     ReleasePatrolMovement();
+                    input.ReleaseSprint();
+                    sprintPressedAt = 0;
+                }
+                else
+                {
+                    input.ReleaseSprint();
+                    sprintPressedAt = 0;
                 }
 
                 var stage = cycle.Stage;
@@ -575,6 +606,7 @@ internal sealed partial class WorkingSession
         var steps = new List<string>(5);
         if (options.AutoPatrol)
             steps.Add(options.PatrolMethod == PatrolMethod.Coastline ? "海岸环行" : "白线巡线");
+        if (options.AutoPatrol && options.Sprint) steps.Add("奔跑");
         if (options.AutoFind) steps.Add("找鱼");
         if (options.Cast) steps.Add("抛竿");
         if (options.Reel) steps.Add("收线");
@@ -648,6 +680,7 @@ internal sealed partial class WorkingSession
         else if (!FishingInput.IsForeground(frame))
         {
             ReleasePatrolMovement();
+            input.ReleaseSprint();
             if (!(isReeling && BackgroundReel))
                 input.ReleaseMouse();
         }

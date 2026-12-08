@@ -525,6 +525,9 @@
                                                   SelectedIndex="{Binding PatrolMethodIndex, Mode=TwoWay}" />
                                         <Label Content="寻路方法" Target="{Binding ElementName=PatrolMethod}" VerticalAlignment="Center" Padding="0" />
                                     </DockPanel>
+                                    <controls:ToggleSwitch Content="奔跑" Style="{StaticResource FishingSwitch}"
+                                                           IsChecked="{Binding Sprint, Mode=TwoWay}"
+                                                           AutomationProperties.AutomationId="FishingSprintSwitch" />
                                     <DockPanel>
                                         <ComboBox x:Name="PatrolDevice" DockPanel.Dock="Right" Style="{StaticResource FishingChoice}" ItemsSource="{Binding Backends}"
                                                   IsEnabled="{Binding CanEditInferenceDevice}"

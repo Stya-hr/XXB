@@ -6,13 +6,17 @@ namespace XXB.Windows.Input;
 
 public sealed class FishingInput
 {
+    private const ushort LeftShiftScanCode = 0x2A;
+    private const int LeftShiftVirtualKey = 0xA0;
     private nint backgroundWindow;
     private uint backgroundProcess;
     private nint backgroundMouseCoordinates;
     private bool mouseDown;
     private bool staminaDown;
+    private bool sprintDown;
     private MovementKeys movement;
     public bool IsLeftHeld => mouseDown;
+    public bool IsSprintHeld => sprintDown;
 
     public static bool IsForeground(CapturedFrame frame) =>
         IsTarget(frame.Window, frame.ProcessId) && GetForegroundWindow() == frame.Window;
@@ -167,6 +171,22 @@ public sealed class FishingInput
         ReleaseForward();
         ReleaseMouse();
         ReleaseStamina();
+        ReleaseSprint();
+    }
+
+    /// <summary>左 Shift 是否真的处于按下状态（物理键状态，含本程序注入的按键）。</summary>
+    public static bool IsLeftShiftHeld() => (GetAsyncKeyState(LeftShiftVirtualKey) & 0x8000) != 0;
+
+    public void PressSprint()
+    {
+        if (!sprintDown)
+            sprintDown = SendKey(LeftShiftScanCode, up: false);
+    }
+
+    public void ReleaseSprint()
+    {
+        if (sprintDown && SendKey(LeftShiftScanCode, up: true))
+            sprintDown = false;
     }
 
     public bool PressStamina(CapturedFrame frame, bool safeMode)
@@ -223,6 +243,7 @@ public sealed class FishingInput
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref NativePoint point);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] private static extern bool IsWindow(nint handle);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint handle, out uint id);
     [DllImport("user32.dll", EntryPoint = "PostMessageW")] private static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);
 }
