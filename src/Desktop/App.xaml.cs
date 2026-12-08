@@ -13,8 +13,10 @@ namespace XXB.Desktop;
 public partial class App : Application
 {
     private WorkingSession? workingSession;
+    private TrayIconService? trayIcon;
     private bool closingSession;
     private bool sessionClosed;
+    private bool exitRequested;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -65,6 +67,9 @@ public partial class App : Application
         if (workingSession is not null)
         {
             MainWindow.Closing += OnMainWindowClosing;
+            MainWindow.StateChanged += OnMainWindowStateChanged;
+            SessionEnding += OnSessionEnding;
+            trayIcon = new TrayIconService(MainWindow, RestoreMainWindow, ExitFromTray);
             viewModel.InitializeUpdates(enabled: true);
         }
         else
@@ -83,23 +88,68 @@ public partial class App : Application
         if (sessionClosed || workingSession is not { } session || sender is not Window window)
             return;
 
+        var viewModel = window.DataContext as WorkbenchViewModel;
+        if (!exitRequested && viewModel?.IsUpdateRestartPending != true && trayIcon?.IsAvailable == true)
+        {
+            e.Cancel = true;
+            window.Hide();
+            return;
+        }
+
         e.Cancel = true;
         if (closingSession)
             return;
         closingSession = true;
-        var updateRestartPending = (window.DataContext as WorkbenchViewModel)?.PrepareForApplicationClosing() == true;
+        var updateRestartPending = viewModel?.PrepareForApplicationClosing() == true;
 
         await System.Windows.Threading.Dispatcher.Yield();
         var cleanupFailure = await session.ShutdownAsync();
         if (cleanupFailure is not null && !updateRestartPending)
             MessageBox.Show(window, cleanupFailure, "日志清理", MessageBoxButton.OK, MessageBoxImage.Warning);
 
+        trayIcon?.Dispose();
+        trayIcon = null;
         sessionClosed = true;
         window.Close();
     }
 
+    private void OnMainWindowStateChanged(object? sender, EventArgs e)
+    {
+        if (sender is Window window &&
+            window.WindowState == WindowState.Minimized &&
+            trayIcon?.IsAvailable == true)
+        {
+            window.Hide();
+        }
+    }
+
+    private void OnSessionEnding(object? sender, SessionEndingCancelEventArgs e)
+    {
+        exitRequested = true;
+    }
+
+    private void RestoreMainWindow()
+    {
+        if (MainWindow is not { } window)
+            return;
+
+        if (window.WindowState == WindowState.Minimized)
+            window.WindowState = WindowState.Normal;
+        if (!window.IsVisible)
+            window.Show();
+        window.Activate();
+    }
+
+    private void ExitFromTray()
+    {
+        exitRequested = true;
+        MainWindow?.Close();
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
+        trayIcon?.Dispose();
+        trayIcon = null;
         ThemeManager.StopWatchingSystemTheme();
         workingSession?.Dispose();
         base.OnExit(e);

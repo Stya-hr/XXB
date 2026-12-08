@@ -21,6 +21,7 @@ internal sealed partial class WorkbenchViewModel
     public UiCommand CheckForUpdates { get; private set; } = null!;
     public string UpdateStatus => updateStatus;
     public string UpdateReleaseNotes => updateReleaseNotes;
+    internal bool IsUpdateRestartPending => updateRestartPending;
 
     internal bool PrepareForApplicationClosing()
     {
