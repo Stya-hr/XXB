@@ -40,14 +40,15 @@ public sealed record FishingOptions
     public bool Stamina { get; init; } = true;
 }
 
-public sealed record CastMotionOptions(int DragSpeed = 1400, int Arrival = 70, int HoldMilliseconds = 300,
+public sealed record CastMotionOptions(int DragSpeed = 1400, int Arrival = 50, int HoldMilliseconds = 300,
     bool ClosedLoop = true);
 
 public sealed record FindFishOptions(int WaitSeconds = 0, int OverlapThreshold = 45, int TurnSpeed = 1400)
 {
     public const int DefaultSightingWindowMilliseconds = 800;
     public const int DefaultSightingHitPercent = 70;
-    public WindowRegion PatrolRegion { get; init; } = new(304, 211, 883, 469);
+    /// <summary>寻路时找鱼的区域：左右拉满全屏宽，纵向保持中段条带。</summary>
+    public WindowRegion PatrolRegion { get; init; } = new(0, 211, WindowRegion.ReferenceWidth, 469);
     public WindowRegion GeneralRegion { get; init; } = WindowRegion.Full;
     /// <summary>巡线停手判据的观察窗口（ms）。</summary>
     public int SightingWindowMilliseconds { get; init; } = DefaultSightingWindowMilliseconds;

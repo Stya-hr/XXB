@@ -12,14 +12,16 @@ internal static class StartupElevation
     private const int ErrorCancelled = 1223;
     private static readonly Lazy<bool> AdministratorStatus = new(IsCurrentProcessAdministrator);
 
-    public static bool TryEnsure(IReadOnlyList<string> args)
+    public static bool TryEnsure(IReadOnlyList<string> args, out bool relaunchStarted)
     {
+        relaunchStarted = false;
         if (args.Contains("--ui-preview") || IsAdministrator() || !IsEnabled(args.Contains("--development")))
             return true;
 
         try
         {
             StartElevated(args);
+            relaunchStarted = true;
             return false;
         }
         catch (Win32Exception error) when (error.NativeErrorCode == ErrorCancelled)

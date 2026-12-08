@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using XXB.Desktop.Session;
 using XXB.Desktop.Themes;
+using XXB.Desktop.Updates;
 using XXB.Desktop.ViewModels;
 using XXB.Desktop.Views;
 using XXB.Windows.Inference;
@@ -28,8 +29,10 @@ public partial class App : Application
             return;
         }
         base.OnStartup(e);
-        if (!StartupElevation.TryEnsure(e.Args))
+        if (!StartupElevation.TryEnsure(e.Args, out var relaunchStarted))
         {
+            if (!relaunchStarted)
+                UpdateService.SignalUpdatedStartup(e.Args, succeeded: false);
             Shutdown();
             return;
         }
@@ -48,6 +51,7 @@ public partial class App : Application
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
             if (!FirstRunNoticeDialog.IsAcknowledged(new FirstRunNoticeDialog().ShowDialog()))
             {
+                UpdateService.SignalUpdatedStartup(e.Args, succeeded: false);
                 Shutdown();
                 return;
             }
@@ -69,6 +73,7 @@ public partial class App : Application
         }
         MainWindow.Show();
         viewModel.StartUpdateChecks();
+        UpdateService.SignalUpdatedStartup(e.Args, succeeded: true);
         if (restoreShutdownMode)
             ShutdownMode = originalShutdownMode;
     }
@@ -82,10 +87,11 @@ public partial class App : Application
         if (closingSession)
             return;
         closingSession = true;
+        var updateRestartPending = (window.DataContext as WorkbenchViewModel)?.PrepareForApplicationClosing() == true;
 
         await System.Windows.Threading.Dispatcher.Yield();
         var cleanupFailure = await session.ShutdownAsync();
-        if (cleanupFailure is not null)
+        if (cleanupFailure is not null && !updateRestartPending)
             MessageBox.Show(window, cleanupFailure, "日志清理", MessageBoxButton.OK, MessageBoxImage.Warning);
 
         sessionClosed = true;

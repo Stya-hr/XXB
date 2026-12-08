@@ -15,6 +15,7 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
     private const string GitHubApiRoot = "https://api.github.com/repos/mywen35-beep/XXB";
     private const string LatestReleaseUrl = GitCodeApiRoot + "/releases/latest?type=latest";
     private const long MaximumDownloadBytes = 4L * 1024 * 1024 * 1024;
+    private static readonly TimeSpan DownloadReadIdleTimeout = TimeSpan.FromSeconds(15);
     private static readonly HttpClient Client = CreateClient();
     private static readonly HttpClient ReleaseClient = CreateReleaseClient();
     private readonly string updateDirectory = Path.Combine(packageRoot, ".xxb-update");
@@ -96,7 +97,8 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
     public async Task<DownloadedUpdate> DownloadAsync(
         AvailableUpdate update,
         UpdateDownloadSource source,
-        IProgress<UpdateDownloadProgress>? progress = null)
+        IProgress<UpdateDownloadProgress>? progress = null,
+        CancellationToken cancellationToken = default)
     {
         var assets = source switch
         {
@@ -110,7 +112,7 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
         {
             try
             {
-                var deltaPath = await DownloadAssetAsync(delta, progress);
+                var deltaPath = await DownloadAssetAsync(delta, progress, cancellationToken);
                 return new DownloadedUpdate(deltaPath, delta.Sha256, update.Version, true, null);
             }
             catch (Exception error) when (error is not OperationCanceledException)
@@ -119,7 +121,7 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
             }
         }
 
-        var fullPath = await DownloadAssetAsync(assets.Full, progress);
+        var fullPath = await DownloadAssetAsync(assets.Full, progress, cancellationToken);
         return new DownloadedUpdate(fullPath, assets.Full.Sha256, update.Version, false,
             deltaFailure is null ? null : "增量包校验或下载失败，已改用完整包。");
     }
@@ -131,6 +133,7 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
                 StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("更新包不在便携目录的更新暂存区中。");
 
+        var startupToken = Guid.NewGuid().ToString("N");
         var startInfo = new ProcessStartInfo
         {
             FileName = updaterPath,
@@ -144,10 +147,30 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
         AddArgument(startInfo, "--wait-pid", Environment.ProcessId.ToString());
         AddArgument(startInfo, "--current-version", CurrentVersion);
         AddArgument(startInfo, "--target-version", update.Version);
+        AddArgument(startInfo, "--startup-token", startupToken);
         var updaterProcess = Process.Start(startInfo);
         if (updaterProcess is null)
             throw new InvalidOperationException("无法启动 XXB 更新器。");
         updaterProcess.Dispose();
+    }
+
+    internal static void SignalUpdatedStartup(string[] args, bool succeeded)
+    {
+        var tokenIndex = Array.IndexOf(args, "--update-startup-token");
+        if (tokenIndex < 0 || tokenIndex + 1 >= args.Length ||
+            !Guid.TryParseExact(args[tokenIndex + 1], "N", out _))
+            return;
+
+        var appDirectory = Path.GetFullPath(AppContext.BaseDirectory);
+        if (!Path.GetFileName(appDirectory).Equals("app", StringComparison.OrdinalIgnoreCase) ||
+            !File.Exists(Path.Combine(appDirectory, ".xxb-portable")))
+            return;
+
+        var packageRoot = Directory.GetParent(appDirectory)?.FullName
+            ?? throw new InvalidOperationException("无法确定便携版目录。");
+        var suffix = succeeded ? "ack" : "failed";
+        var signalPath = Path.Combine(packageRoot, ".xxb-update", $"started-{args[tokenIndex + 1]}.{suffix}");
+        using var signal = new FileStream(signalPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
     }
 
     private async Task<ReleaseCandidate> GetGitCodeCandidateAsync()
@@ -326,18 +349,20 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
 
     private async Task<string> DownloadAssetAsync(
         UpdateAsset asset,
-        IProgress<UpdateDownloadProgress>? progress)
+        IProgress<UpdateDownloadProgress>? progress,
+        CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(updateDirectory);
         var destination = Path.Combine(updateDirectory, $"{Guid.NewGuid():N}.zip");
         try
         {
-            using var response = await Client.GetAsync(asset.Url, HttpCompletionOption.ResponseHeadersRead);
+            using var response = await Client.GetAsync(
+                asset.Url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength is > MaximumDownloadBytes)
                 throw new InvalidDataException("更新包超过允许大小。");
 
-            await using var input = await response.Content.ReadAsStreamAsync();
+            await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
             await using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                 131_072, FileOptions.Asynchronous | FileOptions.SequentialScan);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -345,20 +370,20 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
             long total = 0;
             while (true)
             {
-                var read = await input.ReadAsync(buffer);
+                var read = await ReadWithIdleTimeoutAsync(input, buffer, cancellationToken);
                 if (read == 0)
                     break;
                 total += read;
                 if (total > MaximumDownloadBytes)
                     throw new InvalidDataException("更新包超过允许大小。");
 
-                await output.WriteAsync(buffer.AsMemory(0, read));
+                await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                 hash.AppendData(buffer, 0, read);
                 progress?.Report(new UpdateDownloadProgress(asset.Name, total,
                     response.Content.Headers.ContentLength ?? asset.SizeBytes));
             }
 
-            await output.FlushAsync();
+            await output.FlushAsync(cancellationToken);
             if (asset.SizeBytes > 0 && total != asset.SizeBytes)
                 throw new InvalidDataException("更新包大小与清单不一致。");
 
@@ -373,6 +398,23 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
         {
             File.Delete(destination);
             throw;
+        }
+    }
+
+    private static async Task<int> ReadWithIdleTimeoutAsync(
+        Stream input,
+        byte[] buffer,
+        CancellationToken cancellationToken)
+    {
+        using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        readTimeout.CancelAfter(DownloadReadIdleTimeout);
+        try
+        {
+            return await input.ReadAsync(buffer.AsMemory(), readTimeout.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("下载数据长时间无响应。");
         }
     }
 

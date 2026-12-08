@@ -15,10 +15,21 @@ internal sealed partial class WorkbenchViewModel
     private bool updateBusy;
     private string updateStatus = "自动更新仅适用于便携版。";
     private string updateReleaseNotes = "";
+    private CancellationTokenSource? updateDownloadCancellation;
+    private bool updateRestartPending;
 
     public UiCommand CheckForUpdates { get; private set; } = null!;
     public string UpdateStatus => updateStatus;
     public string UpdateReleaseNotes => updateReleaseNotes;
+
+    internal bool PrepareForApplicationClosing()
+    {
+        if (updateRestartPending)
+            return true;
+
+        updateDownloadCancellation?.Cancel();
+        return false;
+    }
 
     internal void InitializeUpdates(bool enabled)
     {
@@ -73,13 +84,7 @@ internal sealed partial class WorkbenchViewModel
 
             if (manual || (promptOnUpdate && automaticallyPromptedVersions.Add(update.Version)))
             {
-                var dialog = new UpdateAvailableDialog(update, result.SourceWarning)
-                {
-                    Owner = Application.Current?.MainWindow
-                };
-                dialog.ShowDialog();
-
-                if (dialog.SelectedSource is { } source)
+                if (ShowUpdateSourceDialog(update, result.SourceWarning) is { } source)
                     await DownloadAndApplyUpdateAsync(update, source);
                 else
                     SetUpdateStatus($"已跳过版本 {update.Version}，软件可继续使用。");
@@ -104,34 +109,83 @@ internal sealed partial class WorkbenchViewModel
         UpdateService.AvailableUpdate update,
         UpdateService.UpdateDownloadSource source)
     {
-        try
+        var selectedSource = source;
+        while (true)
         {
-            if (updateService is null)
-                return;
-
-            var sourceName = source == UpdateService.UpdateDownloadSource.GitCode ? "GitCode 主线路" : "GitHub 备用线路";
-            var progress = new Progress<UpdateService.UpdateDownloadProgress>(value =>
+            using var cancellation = new CancellationTokenSource();
+            updateDownloadCancellation = cancellation;
+            try
             {
-                var percent = value.TotalBytes is > 0
-                    ? $" {Math.Clamp(value.BytesDownloaded * 100d / value.TotalBytes.Value, 0, 100):0}%"
-                    : "";
-                SetUpdateStatus($"正在从 {sourceName} 下载 {value.AssetName}{percent}");
-            });
-            SetUpdateStatus($"正在准备从 {sourceName} 更新…");
-            var downloaded = await updateService.DownloadAsync(update, source, progress);
-            if (downloaded.FallbackMessage is { } fallback)
-                SetUpdateStatus(fallback);
+                if (updateService is null)
+                    return;
 
-            updateService.StartUpdater(downloaded);
-            SetUpdateStatus("更新包已校验，正在关闭并替换程序…");
-            Application.Current.MainWindow?.Close();
+                var sourceName = selectedSource == UpdateService.UpdateDownloadSource.GitCode
+                    ? "GitCode 主线路"
+                    : "GitHub 备用线路";
+                var progress = new Progress<UpdateService.UpdateDownloadProgress>(value =>
+                {
+                    var percent = value.TotalBytes is > 0
+                        ? $" {Math.Clamp(value.BytesDownloaded * 100d / value.TotalBytes.Value, 0, 100):0}%"
+                        : "";
+                    SetUpdateStatus($"正在从 {sourceName} 下载 {value.AssetName}{percent}");
+                });
+                SetUpdateStatus($"正在准备从 {sourceName} 更新…");
+                var downloaded = await updateService.DownloadAsync(update, selectedSource, progress,
+                    cancellation.Token);
+                if (downloaded.FallbackMessage is { } fallback)
+                    SetUpdateStatus(fallback);
+
+                updateService.StartUpdater(downloaded);
+                updateRestartPending = true;
+                SetUpdateStatus("更新包已校验，正在关闭并替换程序…");
+                Application.Current.MainWindow?.Close();
+                return;
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                SetUpdateStatus("更新下载已取消，软件可继续使用。");
+                return;
+            }
+            catch (Exception error)
+            {
+                var message = error.GetBaseException().Message;
+                SetUpdateStatus($"更新失败：{message}");
+                var choice = MessageBox.Show(
+                    Application.Current.MainWindow,
+                    $"{message}\n\n是：重试当前线路\n否：重新选择线路\n取消：取消更新",
+                    "XXB 更新失败",
+                    MessageBoxButton.YesNoCancel,
+                    MessageBoxImage.Error);
+                if (choice == MessageBoxResult.Yes)
+                    continue;
+                if (choice == MessageBoxResult.No &&
+                    ShowUpdateSourceDialog(update, message) is { } nextSource)
+                {
+                    selectedSource = nextSource;
+                    continue;
+                }
+
+                SetUpdateStatus($"已取消更新版本 {update.Version}，软件可继续使用。");
+                return;
+            }
+            finally
+            {
+                if (ReferenceEquals(updateDownloadCancellation, cancellation))
+                    updateDownloadCancellation = null;
+            }
         }
-        catch (Exception error)
+    }
+
+    private static UpdateService.UpdateDownloadSource? ShowUpdateSourceDialog(
+        UpdateService.AvailableUpdate update,
+        string? sourceWarning)
+    {
+        var dialog = new UpdateAvailableDialog(update, sourceWarning)
         {
-            SetUpdateStatus($"更新失败：{error.GetBaseException().Message}");
-            MessageBox.Show(Application.Current.MainWindow, error.GetBaseException().Message,
-                "XXB 更新失败", MessageBoxButton.OK, MessageBoxImage.Error);
-        }
+            Owner = Application.Current?.MainWindow
+        };
+        dialog.ShowDialog();
+        return dialog.SelectedSource;
     }
 
     private void SetUpdateStatus(string value)

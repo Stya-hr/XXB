@@ -76,7 +76,7 @@ internal sealed partial class WorkingSession
         var sea = lake with
         {
             PatrolMethod = PatrolMethod.Coastline,
-            Find = lake.Find with { PatrolRegion = new(589, 211, 796, 469) },
+            Find = lake.Find with { PatrolRegion = new(0, 211, WindowRegion.ReferenceWidth, 469) },
             ReelVision = lake.ReelVision with { TensionRegion = new(400, 300, 1131, 350), SegmentPixels = 4 },
             Coastline = new(TargetX: 43, DockRight: 2.3, DockForward: 2.3, DockCooldown: 0,
                 TurnSpeed: 1400, MinimumTurnSpeed: 900)

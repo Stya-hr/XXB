@@ -13,6 +13,31 @@ internal static class Program
 {
     private const long MaximumArchiveBytes = 4L * 1024 * 1024 * 1024;
     private const string PortableMarker = ".xxb-portable";
+    private static readonly TimeSpan ApplicationExitTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan UpdatedStartupTimeout = TimeSpan.FromSeconds(45);
+    private static readonly string[] RequiredRuntimeFiles =
+    [
+        "XXB.exe",
+        "XXB.dll",
+        "XXB.deps.json",
+        "XXB.runtimeconfig.json",
+        "coreclr.dll",
+        "DirectML.dll",
+        "msvcp140.dll",
+        "msvcp140_1.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+        "assets/ocr/ch_PP-OCRv6_rec.onnx",
+        "assets/ocr/ch_PP-OCRv6_det.onnx",
+        "assets/ocr/ppocrv6_tiny_dict.txt",
+        "assets/creature_catalog.xlsx"
+    ];
+    private static readonly string[] RequiredModelDirectories =
+    [
+        "assets/fish",
+        "assets/baixian",
+        "assets/haiyang"
+    ];
 
     [STAThread]
     private static int Main(string[] args)
@@ -24,7 +49,7 @@ internal static class Program
         }
         catch (Exception error)
         {
-            MessageBox.Show($"更新未完成，旧版本已尽可能恢复。\n\n{error.Message}",
+            MessageBox.Show($"更新未完成。\n\n{error.Message}",
                 "XXB 更新失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
@@ -51,7 +76,10 @@ internal static class Program
         ValidateHashText(arguments.Sha256);
         ValidateVersion(arguments.CurrentVersion);
         ValidateVersion(arguments.TargetVersion);
-        WaitForApplication(arguments.WaitPid, appDirectory);
+        if (!Guid.TryParseExact(arguments.StartupToken, "N", out _))
+            throw new ArgumentException("新版本启动确认标记无效。");
+
+        WaitForApplication(arguments.WaitPid, appDirectory, ApplicationExitTimeout);
         VerifyArchiveHash(packagePath, arguments.Sha256);
 
         var currentVersion = ReadApplicationVersion(appDirectory);
@@ -78,8 +106,8 @@ internal static class Program
 
             PreserveNvidiaRuntime(appDirectory, stageDirectory);
             ValidateStagedApplication(stageDirectory, arguments.TargetVersion);
-            SwapAndRestart(root, appDirectory, stageDirectory, backupDirectory, failedDirectory);
-            TryDeleteDirectory(workDirectory);
+            SwapAndRestart(appDirectory, stageDirectory, backupDirectory, failedDirectory,
+                arguments.StartupToken, workDirectory);
         }
         finally
         {
@@ -89,7 +117,7 @@ internal static class Program
 
     private static Arguments ParseArguments(string[] args)
     {
-        if (args.Length != 12)
+        if (args.Length != 14)
             throw new ArgumentException("更新器启动参数无效。");
 
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -108,7 +136,8 @@ internal static class Program
                 ? pid
                 : throw new ArgumentException("应用进程号无效。"),
             Required(values, "--current-version"),
-            Required(values, "--target-version"));
+            Required(values, "--target-version"),
+            Required(values, "--startup-token"));
     }
 
     private static string Required(IReadOnlyDictionary<string, string> values, string key) =>
@@ -116,11 +145,17 @@ internal static class Program
             ? value
             : throw new ArgumentException($"缺少更新参数 {key}。");
 
-    private static void WaitForApplication(int processId, string appDirectory)
+    private static void WaitForApplication(
+        int processId,
+        string appDirectory,
+        TimeSpan timeout)
     {
         try
         {
             using var process = Process.GetProcessById(processId);
+            if (process.HasExited)
+                return;
+
             var executablePath = process.MainModule?.FileName;
             if (executablePath is null ||
                 !Path.GetFullPath(executablePath).Equals(
@@ -128,7 +163,8 @@ internal static class Program
                     StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("等待退出的进程不是当前 XXB 实例。");
 
-            process.WaitForExit();
+            if (!process.WaitForExit(timeout))
+                throw new TimeoutException("XXB 在限定时间内未能退出，更新未替换任何文件。");
         }
         catch (ArgumentException)
         {
@@ -235,6 +271,7 @@ internal static class Program
             !manifest.Version.Equals(arguments.TargetVersion, StringComparison.Ordinal))
             throw new InvalidDataException("增量包不适用于当前程序版本。");
 
+        ValidatePatchBase(appDirectory);
         CopyDirectory(appDirectory, stageDirectory, excludeNvidia: true);
         var fileEntries = new Dictionary<string, PatchFile>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in manifest.Files)
@@ -319,9 +356,52 @@ internal static class Program
             !File.Exists(Path.Combine(stageDirectory, PortableMarker)))
             throw new InvalidDataException("更新后的程序缺少可执行文件或便携版标记。");
 
+        ValidateApplicationFiles(stageDirectory);
         var stagedVersion = ReadApplicationVersion(stageDirectory);
         if (!stagedVersion.Equals(targetVersion, StringComparison.Ordinal))
             throw new InvalidDataException($"更新包中的程序版本为 {stagedVersion}，预期为 {targetVersion}。");
+    }
+
+    private static void ValidateApplicationFiles(string appDirectory)
+    {
+        foreach (var relativePath in RequiredRuntimeFiles)
+        {
+            if (!File.Exists(Path.Combine(appDirectory,
+                    relativePath.Replace('/', Path.DirectorySeparatorChar))))
+                throw new InvalidDataException($"更新后的程序缺少运行文件：{relativePath}");
+        }
+
+        foreach (var relativeDirectory in RequiredModelDirectories)
+        {
+            var modelDirectory = Path.Combine(appDirectory,
+                relativeDirectory.Replace('/', Path.DirectorySeparatorChar));
+            if (!Directory.Exists(modelDirectory) ||
+                !Directory.EnumerateFiles(modelDirectory, "*.onnx", SearchOption.TopDirectoryOnly).Any())
+                throw new InvalidDataException($"更新后的程序缺少模型目录或 ONNX 模型：{relativeDirectory}");
+        }
+    }
+
+    private static void ValidatePatchBase(string appDirectory)
+    {
+        string[] requiredFiles =
+        [
+            ".xxb-portable",
+            "XXB.exe",
+            "XXB.dll",
+            "XXB.deps.json",
+            "XXB.runtimeconfig.json",
+            "coreclr.dll",
+            "DirectML.dll",
+            "msvcp140.dll",
+            "msvcp140_1.dll",
+            "vcruntime140.dll",
+            "vcruntime140_1.dll"
+        ];
+        foreach (var relativePath in requiredFiles)
+        {
+            if (!File.Exists(Path.Combine(appDirectory, relativePath)))
+                throw new InvalidDataException($"当前安装缺少增量更新所需文件：{relativePath}，请重新下载完整包后更新。");
+        }
     }
 
     private static string ReadApplicationVersion(string appDirectory)
@@ -336,54 +416,200 @@ internal static class Program
     }
 
     private static void SwapAndRestart(
-        string root,
         string appDirectory,
         string stageDirectory,
         string backupDirectory,
-        string failedDirectory)
+        string failedDirectory,
+        string startupToken,
+        string workDirectory)
     {
-        Directory.Move(appDirectory, backupDirectory);
+        var originalMoved = false;
+        var signalPath = Path.Combine(workDirectory, $"started-{startupToken}.ack");
+        var failurePath = Path.Combine(workDirectory, $"started-{startupToken}.failed");
+        File.Delete(signalPath);
+        File.Delete(failurePath);
         try
         {
-            Directory.Move(stageDirectory, appDirectory);
+            MoveDirectoryWithRetry(appDirectory, backupDirectory);
+            originalMoved = true;
+            MoveDirectoryWithRetry(stageDirectory, appDirectory);
             var startInfo = new ProcessStartInfo
             {
-                FileName = Path.Combine(root, "XXB.exe"),
-                WorkingDirectory = root,
+                FileName = Path.Combine(appDirectory, "XXB.exe"),
+                WorkingDirectory = appDirectory,
                 UseShellExecute = false
             };
-            var updatedProcess = Process.Start(startInfo);
+            startInfo.ArgumentList.Add("--update-startup-token");
+            startInfo.ArgumentList.Add(startupToken);
+            using var updatedProcess = Process.Start(startInfo);
             if (updatedProcess is null)
                 throw new InvalidOperationException("无法重新启动 XXB。");
-            updatedProcess.Dispose();
+            WaitForUpdatedStartup(signalPath, failurePath);
         }
-        catch
+        catch (Exception updateFailure)
         {
-            if (Directory.Exists(appDirectory))
-                Directory.Move(appDirectory, failedDirectory);
-            if (Directory.Exists(backupDirectory))
-                Directory.Move(backupDirectory, appDirectory);
+            if (!originalMoved)
+                throw new IOException($"未能备份当前程序，旧版本保持原样。{updateFailure.Message}", updateFailure);
 
-            try
+            var stopFailure = StopUpdatedApplication(appDirectory);
+            if (stopFailure is not null)
             {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = Path.Combine(root, "XXB.exe"),
-                    WorkingDirectory = root,
-                    UseShellExecute = false
-                })?.Dispose();
+                throw new IOException(
+                    $"新版本未能确认启动，无法安全关闭它以执行回滚。旧版本备份保留在：{backupDirectory}\n{stopFailure}\n原始错误：{updateFailure.Message}",
+                    updateFailure);
             }
-            catch
+
+            var rollbackFailure = stopFailure;
+            var restored = false;
+            if (Directory.Exists(appDirectory))
             {
-                // Keep the restored app directory for manual launch.
+                try
+                {
+                    MoveDirectoryWithRetry(appDirectory, failedDirectory);
+                }
+                catch (Exception error)
+                {
+                    rollbackFailure = CombineFailures(rollbackFailure, error.Message);
+                }
+            }
+
+            if (!Directory.Exists(appDirectory) && Directory.Exists(backupDirectory))
+            {
+                try
+                {
+                    MoveDirectoryWithRetry(backupDirectory, appDirectory);
+                }
+                catch (Exception error)
+                {
+                    rollbackFailure = CombineFailures(rollbackFailure, error.Message);
+                }
+            }
+            restored = Directory.Exists(appDirectory) && !Directory.Exists(backupDirectory);
+
+            if (!restored)
+            {
+                var backupMessage = Directory.Exists(backupDirectory)
+                    ? $"旧版本备份保留在：{backupDirectory}"
+                    : "旧版本目录状态无法确认，请勿删除更新目录。";
+                throw new IOException(
+                    $"新版本启动失败，自动回滚也未完成。{backupMessage}\n{rollbackFailure}\n原始错误：{updateFailure.Message}",
+                    updateFailure);
             }
 
             TryDeleteDirectory(failedDirectory);
-            throw;
+            try
+            {
+                using var restoredProcess = Process.Start(new ProcessStartInfo
+                {
+                    FileName = Path.Combine(appDirectory, "XXB.exe"),
+                    WorkingDirectory = appDirectory,
+                    UseShellExecute = false
+                });
+                if (restoredProcess is null)
+                    throw new InvalidOperationException("Windows 未能启动已恢复的程序。");
+            }
+            catch (Exception error)
+            {
+                throw new IOException(
+                    $"新版本启动失败，旧版本文件已恢复到：{appDirectory}，但自动启动旧版本失败：{error.Message}",
+                    updateFailure);
+            }
+
+            throw new InvalidOperationException(
+                $"新版本启动失败，旧版本已恢复并重新启动。{updateFailure.Message}",
+                updateFailure);
         }
 
         TryDeleteDirectory(backupDirectory);
+        if (!Directory.Exists(backupDirectory))
+            TryDeleteDirectory(workDirectory);
     }
+
+    private static void WaitForUpdatedStartup(string signalPath, string failurePath)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < UpdatedStartupTimeout)
+        {
+            if (File.Exists(signalPath))
+                return;
+            if (File.Exists(failurePath))
+                throw new InvalidOperationException("新版本启动流程被取消，未完成启动确认。");
+
+            Thread.Sleep(250);
+        }
+
+        throw new TimeoutException("新版本在 45 秒内未完成启动确认。");
+    }
+
+    private static string? StopUpdatedApplication(string appDirectory)
+    {
+        var expectedPath = Path.GetFullPath(Path.Combine(appDirectory, "XXB.exe"));
+        var failures = new List<string>();
+        foreach (var process in Process.GetProcessesByName("XXB"))
+        {
+            using (process)
+            {
+                try
+                {
+                    if (!Path.GetFullPath(process.MainModule?.FileName ?? "")
+                        .Equals(expectedPath, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (process.HasExited)
+                        continue;
+                    if (process.WaitForExit(2_000))
+                        continue;
+
+                    if (process.CloseMainWindow() && process.WaitForExit(3_000))
+                        continue;
+                    if (process.HasExited)
+                        continue;
+                    process.Kill(entireProcessTree: true);
+                    if (!process.WaitForExit(5_000))
+                        failures.Add($"无法关闭新版进程 {process.Id}");
+                }
+                catch (Exception error)
+                {
+                    try
+                    {
+                        if (process.HasExited)
+                            continue;
+                    }
+                    catch
+                    {
+                        // Retain the original process error if its exit state is unavailable.
+                    }
+                    failures.Add($"无法关闭新版进程 {process.Id}：{error.Message}");
+                }
+            }
+        }
+
+        return failures.Count == 0 ? null : string.Join("；", failures);
+    }
+
+    private static void MoveDirectoryWithRetry(string source, string destination)
+    {
+        Exception? lastError = null;
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            try
+            {
+                Directory.Move(source, destination);
+                return;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                lastError = error;
+                if (attempt < 7)
+                    Thread.Sleep(250);
+            }
+        }
+
+        throw new IOException($"目录替换重试后仍失败：{source} -> {destination}：{lastError?.Message}",
+            lastError);
+    }
+
+    private static string? CombineFailures(string? first, string second) =>
+        string.IsNullOrWhiteSpace(first) ? second : $"{first}；{second}";
 
     private static void CopyDirectory(string source, string destination, bool excludeNvidia)
     {
@@ -491,7 +717,8 @@ internal static class Program
         string Sha256,
         int WaitPid,
         string CurrentVersion,
-        string TargetVersion);
+        string TargetVersion,
+        string StartupToken);
 
     private sealed class PatchManifest
     {
