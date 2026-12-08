@@ -31,6 +31,13 @@
             </Trigger>
         </Style.Triggers>
     </Style>
+    <Style x:Key="FishingModelImportButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="Content" Value="导入外部模型" />
+        <Setter Property="Width" Value="152" />
+        <Setter Property="HorizontalAlignment" Value="Right" />
+        <Setter Property="Margin" Value="6,0,0,5" />
+        <Setter Property="ToolTip" Value="从电脑选择 .onnx 模型并导入到本应用" />
+    </Style>
     <Style x:Key="FishingBenchmarkButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
         <Setter Property="Content" Value="设备测速" />
         <Setter Property="Width" Value="152" />
@@ -524,25 +531,33 @@
                                                   AutomationProperties.AutomationId="LineBackend" SelectedItem="{Binding LineBackend, Mode=TwoWay}" />
                                         <Label Content="推理设备" Target="{Binding ElementName=PatrolDevice}" VerticalAlignment="Center" Padding="0" />
                                     </DockPanel>
-                                    <DockPanel Visibility="{Binding UsesWhiteLine, Converter={StaticResource VisibleWhen}}">
-                                        <ComboBox x:Name="LineModel" DockPanel.Dock="Right" Style="{StaticResource FishingModelChoice}" DropDownOpened="RefreshModelChoices"
-                                                  ItemsSource="{Binding LineModels}" SelectedItem="{Binding LineModel, Mode=TwoWay}" />
-                                        <Label Content="YOLO 模型" Target="{Binding ElementName=LineModel}" VerticalAlignment="Center" Padding="0" />
-                                    </DockPanel>
-                                    <DockPanel IsEnabled="{Binding CanEditPatrolMethod}">
-                                        <DockPanel.Style>
-                                            <Style TargetType="DockPanel">
+                                    <StackPanel Visibility="{Binding UsesWhiteLine, Converter={StaticResource VisibleWhen}}">
+                                        <DockPanel>
+                                            <ComboBox x:Name="LineModel" DockPanel.Dock="Right" Style="{StaticResource FishingModelChoice}" DropDownOpened="RefreshModelChoices"
+                                                      ItemsSource="{Binding LineModels}" SelectedItem="{Binding LineModel, Mode=TwoWay}" />
+                                            <Label Content="YOLO 模型" Target="{Binding ElementName=LineModel}" VerticalAlignment="Center" Padding="0" />
+                                        </DockPanel>
+                                        <Button Style="{StaticResource FishingModelImportButton}" Command="{Binding ImportYoloModel}"
+                                                CommandParameter="{x:Static session:YoloModelKind.WhiteLine}" />
+                                    </StackPanel>
+                                    <StackPanel IsEnabled="{Binding CanEditPatrolMethod}">
+                                        <StackPanel.Style>
+                                            <Style TargetType="StackPanel">
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding UsesWhiteLine}" Value="True">
                                                         <Setter Property="Visibility" Value="Collapsed" />
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
-                                        </DockPanel.Style>
-                                        <ComboBox x:Name="CoastModel" DockPanel.Dock="Right" Style="{StaticResource FishingModelChoice}" DropDownOpened="RefreshModelChoices"
-                                                  ItemsSource="{Binding CoastlineModels}" SelectedItem="{Binding CoastlineModel, Mode=TwoWay}" />
-                                        <Label Content="YOLO 模型" Target="{Binding ElementName=CoastModel}" VerticalAlignment="Center" Padding="0" />
-                                    </DockPanel>
+                                        </StackPanel.Style>
+                                        <DockPanel>
+                                            <ComboBox x:Name="CoastModel" DockPanel.Dock="Right" Style="{StaticResource FishingModelChoice}" DropDownOpened="RefreshModelChoices"
+                                                      ItemsSource="{Binding CoastlineModels}" SelectedItem="{Binding CoastlineModel, Mode=TwoWay}" />
+                                            <Label Content="YOLO 模型" Target="{Binding ElementName=CoastModel}" VerticalAlignment="Center" Padding="0" />
+                                        </DockPanel>
+                                        <Button Style="{StaticResource FishingModelImportButton}" Command="{Binding ImportYoloModel}"
+                                                CommandParameter="{x:Static session:YoloModelKind.Coastline}" />
+                                    </StackPanel>
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
@@ -635,6 +650,8 @@
                                               ItemsSource="{Binding DetectionModels}" SelectedItem="{Binding DetectionModel, Mode=TwoWay}" />
                                     <Label Content="YOLO 模型" Target="{Binding ElementName=FishModel}" VerticalAlignment="Center" Padding="0" />
                                 </DockPanel>
+                                <Button Style="{StaticResource FishingModelImportButton}" Command="{Binding ImportYoloModel}"
+                                        CommandParameter="{x:Static session:YoloModelKind.Fish}" />
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />

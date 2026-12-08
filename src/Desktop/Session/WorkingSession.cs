@@ -45,7 +45,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     public WorkingSession(PortableStore? storage = null, YoloModelCatalog? modelCatalog = null)
     {
         store = storage ?? PortableStore.ForApplication();
-        ModelCatalog = modelCatalog ?? YoloModelCatalog.Application;
+        ModelCatalog = modelCatalog ?? new YoloModelCatalog(Path.Combine(AppContext.BaseDirectory, "assets"),
+            Path.Combine(store.DataDirectory, "models"));
         capture = new SharedCapture(new PrintWindowCapture());
         timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         timer.Tick += (_, _) =>

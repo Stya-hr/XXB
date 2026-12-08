@@ -1,28 +1,65 @@
 using System.IO;
+using XXB.Windows.Storage;
 
 namespace XXB.Desktop.Session;
 
 internal enum YoloModelKind { Fish, WhiteLine, Coastline }
 
-internal sealed class YoloModelCatalog(string assetsDirectory)
+internal sealed class YoloModelCatalog
 {
-    public static YoloModelCatalog Application { get; } = new(Path.Combine(AppContext.BaseDirectory, "assets"));
+    private readonly string assetsDirectory;
+    private readonly string? importedModelsDirectory;
+
+    public YoloModelCatalog(string assetsDirectory, string? importedModelsDirectory = null)
+    {
+        this.assetsDirectory = Path.GetFullPath(assetsDirectory);
+        this.importedModelsDirectory = importedModelsDirectory is null
+            ? null
+            : Path.GetFullPath(importedModelsDirectory);
+    }
+
+    public static YoloModelCatalog Application { get; } = CreateApplication();
 
     public string[] List(YoloModelKind kind)
     {
-        var directory = Path.Combine(assetsDirectory, Folder(kind));
+        return Directories(kind)
+            .SelectMany(ListDirectory)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    public string Import(YoloModelKind kind, string sourcePath)
+    {
+        if (importedModelsDirectory is null)
+            throw new InvalidOperationException("当前模型目录未配置导入位置。");
+        if (!string.Equals(Path.GetExtension(sourcePath), ".onnx", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("请选择 .onnx 格式的 YOLO 模型。");
+
+        var source = Path.GetFullPath(sourcePath);
+        if (!File.Exists(source))
+            throw new FileNotFoundException("找不到所选模型文件。", source);
+
+        var destinationDirectory = Path.Combine(importedModelsDirectory, Folder(kind));
+        Directory.CreateDirectory(destinationDirectory);
+        var sourceDirectory = Path.GetDirectoryName(source);
+        if (sourceDirectory is not null &&
+            string.Equals(Path.GetFullPath(sourceDirectory), destinationDirectory, StringComparison.OrdinalIgnoreCase))
+            return Path.GetFileName(source);
+
+        var name = AvailableName(kind, Path.GetFileName(source));
+        var destination = Path.Combine(destinationDirectory, name);
+        var temporary = Path.Combine(destinationDirectory, $".{Guid.NewGuid():N}.tmp");
         try
         {
-            return Directory.EnumerateFiles(directory)
-                .Where(path => string.Equals(Path.GetExtension(path), ".onnx", StringComparison.OrdinalIgnoreCase))
-                .Select(Path.GetFileName)
-                .OfType<string>()
-                .Order(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
+            File.Copy(source, temporary);
+            File.Move(temporary, destination);
+            return name;
         }
-        catch (DirectoryNotFoundException)
+        finally
         {
-            return [];
+            if (File.Exists(temporary))
+                File.Delete(temporary);
         }
     }
 
@@ -66,11 +103,63 @@ internal sealed class YoloModelCatalog(string assetsDirectory)
 
     public string RequirePath(YoloModelKind kind, string? configured)
     {
-        var folder = Folder(kind);
         if (Resolve(kind, configured, List(kind)) is { } model)
-            return Path.Combine(assetsDirectory, folder, model);
+        {
+            foreach (var directory in Directories(kind))
+            {
+                var path = Path.Combine(directory, model);
+                if (File.Exists(path))
+                    return path;
+            }
+        }
         var detail = string.IsNullOrEmpty(configured) ? "" : $"「{configured}」";
-        throw new FileNotFoundException($"未找到 YOLO 模型{detail}，请在钓鱼设置中选择 assets/{folder} 目录中的可用模型。");
+        throw new FileNotFoundException($"未找到 YOLO 模型{detail}，请在钓鱼设置中选择可用模型。");
+    }
+
+    private static YoloModelCatalog CreateApplication()
+    {
+        var store = PortableStore.ForApplication();
+        return new YoloModelCatalog(Path.Combine(AppContext.BaseDirectory, "assets"),
+            Path.Combine(store.DataDirectory, "models"));
+    }
+
+    private IEnumerable<string> Directories(YoloModelKind kind)
+    {
+        yield return Path.Combine(assetsDirectory, Folder(kind));
+        if (importedModelsDirectory is not null)
+            yield return Path.Combine(importedModelsDirectory, Folder(kind));
+    }
+
+    private static string[] ListDirectory(string directory)
+    {
+        try
+        {
+            return Directory.EnumerateFiles(directory)
+                .Where(path => string.Equals(Path.GetExtension(path), ".onnx", StringComparison.OrdinalIgnoreCase))
+                .Select(Path.GetFileName)
+                .OfType<string>()
+                .ToArray();
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return [];
+        }
+    }
+
+    private string AvailableName(YoloModelKind kind, string requested)
+    {
+        var installed = List(kind);
+        if (!installed.Contains(requested, StringComparer.OrdinalIgnoreCase))
+            return requested;
+
+        var stem = Path.GetFileNameWithoutExtension(requested);
+        var extension = Path.GetExtension(requested);
+        for (var suffix = 2; ; suffix++)
+        {
+            var candidate = $"{stem} ({suffix}){extension}";
+            if (!installed.Contains(candidate, StringComparer.OrdinalIgnoreCase))
+                return candidate;
+        }
     }
 
     private static string? Find(IReadOnlyList<string> installed, string? name) =>

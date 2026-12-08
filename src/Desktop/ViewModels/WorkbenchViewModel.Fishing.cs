@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.IO;
+using Microsoft.Win32;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -19,6 +20,7 @@ internal sealed partial class WorkbenchViewModel
     private readonly Dictionary<YoloModelKind, string[]> modelChoices = [];
     private readonly Dictionary<(YoloModelKind Kind, string Model, Backend Backend), string> benchmarkResults = [];
     private (YoloModelKind Kind, string Model, Backend Backend)? benchmarkInProgress;
+    private bool modelImportInProgress;
     private RecognitionRegionEditor[] regionEditors = [];
 
     public int FishingTab
@@ -39,6 +41,7 @@ internal sealed partial class WorkbenchViewModel
     public ICommand CancelTemplateChange { get; }
     public UiCommand BenchmarkFishModel { get; }
     public UiCommand BenchmarkPatrolModel { get; }
+    public UiCommand ImportYoloModel { get; }
     public string? FishBenchmarkResult => GetBenchmarkResult(YoloModelKind.Fish);
     public string? PatrolBenchmarkResult => GetBenchmarkResult(PatrolModelKind);
     public string? TemplateError => templateError;
@@ -201,6 +204,72 @@ internal sealed partial class WorkbenchViewModel
         if (!modelChoices.TryGetValue(kind, out var names))
             modelChoices[kind] = names = session.ModelCatalog.List(kind);
         return names;
+    }
+
+    internal string ImportModel(YoloModelKind kind, string sourcePath)
+    {
+        var model = session.ModelCatalog.Import(kind, sourcePath);
+        SelectImportedModel(kind, model);
+        return model;
+    }
+
+    private async void ImportYoloModelFromDialog(object? parameter)
+    {
+        if (parameter is not YoloModelKind kind || !CanEditFishing || modelImportInProgress)
+            return;
+
+        var dialog = new OpenFileDialog
+        {
+            Title = "导入 YOLO 模型",
+            Filter = "ONNX 模型 (*.onnx)|*.onnx",
+            CheckFileExists = true,
+            Multiselect = false
+        };
+        var owner = Application.Current?.MainWindow;
+        var selected = owner is null ? dialog.ShowDialog() : dialog.ShowDialog(owner);
+        if (selected != true)
+            return;
+
+        modelImportInProgress = true;
+        ImportYoloModel.Requery();
+        try
+        {
+            var model = await Task.Run(() => session.ModelCatalog.Import(kind, dialog.FileName));
+            SelectImportedModel(kind, model);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            var message = $"导入模型失败：{error.GetBaseException().Message}";
+            if (owner is null)
+                MessageBox.Show(message, "YOLO 模型导入", MessageBoxButton.OK, MessageBoxImage.Error);
+            else
+                MessageBox.Show(owner, message, "YOLO 模型导入", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            modelImportInProgress = false;
+            ImportYoloModel.Requery();
+        }
+    }
+
+    private void SelectImportedModel(YoloModelKind kind, string model)
+    {
+        modelChoices.Remove(kind);
+        RefreshModels(kind);
+        switch (kind)
+        {
+            case YoloModelKind.Fish:
+                DetectionModel = model;
+                break;
+            case YoloModelKind.WhiteLine:
+                LineModel = model;
+                break;
+            case YoloModelKind.Coastline:
+                CoastlineModel = model;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(kind));
+        }
     }
 
     internal void RefreshModels(YoloModelKind kind)

@@ -65,6 +65,8 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             () => CanBenchmark(YoloModelKind.Fish));
         BenchmarkPatrolModel = new UiCommand(async _ => await RunBenchmarkAsync(PatrolModelKind),
             () => CanBenchmark(PatrolModelKind));
+        ImportYoloModel = new UiCommand(ImportYoloModelFromDialog,
+            () => !modelImportInProgress);
         TogglePreview = new UiCommand(_ => session.SetPreview(!session.PreviewVisible));
         OpenFishingTutorial = new UiCommand(_ => ShowFishingTutorial());
         OpenGitHubRepository = new UiCommand(_ => OpenGitHubRepositoryPage());
