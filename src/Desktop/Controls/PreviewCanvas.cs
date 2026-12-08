@@ -19,6 +19,7 @@ public sealed class PreviewCanvas : FrameworkElement
     private static readonly Pen CenterPen = MakePen(Colors.White);
     private static readonly Pen FindPen = MakePen(Colors.LightGreen);
     private static readonly Pen OcrPen = MakePen(Colors.MediumTurquoise);
+    private static readonly Pen TabPen = MakePen(Colors.HotPink);
     private static readonly Pen StaminaPen = MakePen(Colors.Magenta);
     private static readonly Pen BitePen = MakePen(Colors.Cyan);
     private static readonly Pen ReelPen = MakePen(Colors.Orange);
@@ -236,6 +237,7 @@ public sealed class PreviewCanvas : FrameworkElement
         if (findRegion is { } find)
             DrawRegion(PreviewMarker.FindRegion, "找鱼", FindPen, ToRect(find));
         DrawRegion(PreviewMarker.OcrRegion, "ocr", OcrPen, ToRect(recognition));
+        DrawRegion(PreviewMarker.TabRegion, "Tab监测", TabPen, ToRect(FishingVision.ToolLabelRegion));
         DrawRegion(PreviewMarker.StaminaRegion, "体力", StaminaPen, ToRect(options.StaminaVision.Region));
         DrawRegion(PreviewMarker.BiteRegion, "咬钩", BitePen, ToRect(reel.BiteRegion));
         DrawRegion(PreviewMarker.ReelRegion, "拉线", ReelPen, ToRect(reel.TensionRegion));

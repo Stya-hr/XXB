@@ -42,3 +42,4 @@ publish/
 !/assets/local/templates/
 /assets/local/templates/*
 !/assets/local/templates/bite_icon.png
+!/assets/local/templates/tab.png

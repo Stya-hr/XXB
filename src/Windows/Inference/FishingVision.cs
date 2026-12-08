@@ -1,5 +1,4 @@
 using System.IO;
-using System.Text.RegularExpressions;
 using OpenCvSharp;
 using XXB.Core.Abstractions;
 using XXB.Core.Fishing;
@@ -17,30 +16,37 @@ public sealed class FishingVision : IDisposable
     public static readonly WindowRegion ToolLabelRegion = new(1774, 885, 114, 60);
     public static readonly WindowRegion NewCatchRegion = new(422, 734, 1075, 335);
     private const int NewCatchDetectionDimension = 960;
-    private static readonly FishingImageSlot[] SearchableSlots =
-        [FishingImageSlot.Bite];
     private readonly Dictionary<FishingImageSlot, FishingImageSearch> searches = [];
 
     public FishingVision(string directory, ReelVisionOptions? settings = null,
         bool reelEnabled = true, string? dataDirectory = null,
-        string? ocrDirectory = null)
+        string? ocrDirectory = null, bool toolDetectionEnabled = false)
     {
         options = settings ?? new();
-        if (!reelEnabled)
+        if (!reelEnabled && !toolDetectionEnabled)
             return;
         ocrDirectory ??= Path.Combine(AppContext.BaseDirectory, "assets", "ocr");
         try
         {
+            var searchableSlots = new List<FishingImageSlot>(2);
             if (reelEnabled)
+                searchableSlots.Add(FishingImageSlot.Bite);
+            if (reelEnabled || toolDetectionEnabled)
+                searchableSlots.Add(FishingImageSlot.Tool);
+
+            if (searchableSlots.Count > 0)
             {
                 var assets = new FishingImageAssets(directory, dataDirectory);
-                foreach (var slot in SearchableSlots)
+                foreach (var slot in searchableSlots)
                 {
                     var config = options.ImageSearch(slot);
+                    if (slot == FishingImageSlot.Tool)
+                        config = config with { ColorMatch = false };
                     searches.Add(slot, new(assets.Read(slot, config.Asset), config, config.Asset is not null));
                 }
             }
-            textRecognizer = new PaddleTextRecognizer(ocrDirectory);
+            if (reelEnabled)
+                textRecognizer = new PaddleTextRecognizer(ocrDirectory);
         }
         catch
         {
@@ -52,7 +58,7 @@ public sealed class FishingVision : IDisposable
     internal static WindowRegion SearchRegion(FishingImageSlot slot, ReelVisionOptions options) => slot switch
     {
         FishingImageSlot.Bite => options.BiteRegion,
-        FishingImageSlot.Tool => throw new InvalidOperationException("Tool visibility is detected with OCR."),
+        FishingImageSlot.Tool => ToolLabelRegion,
         _ => NewCatchRegion
     };
 
@@ -91,10 +97,10 @@ public sealed class FishingVision : IDisposable
         }
 
         var text = newCatchDialogue.MatchedCue is null
-            ? textRecognizer!.Recognize(frame, NewCatchRegion, NewCatchDetectionDimension)
+            ? textRecognizer?.Recognize(frame, NewCatchRegion, NewCatchDetectionDimension)
             : null;
         var newCatch = newCatchDialogue.Observe(text, stage);
-        var tool = DetectTool(frame);
+        var tool = Match(FishingImageSlot.Tool, native);
         var redLine = false;
         if (!newCatch)
         {
@@ -108,12 +114,8 @@ public sealed class FishingVision : IDisposable
 
     public bool DetectTool(CapturedFrame frame)
     {
-        if (textRecognizer is null)
-            return false;
-
-        var toolText = textRecognizer.Recognize(frame, ToolLabelRegion);
-        return Regex.IsMatch(toolText, @"\bTab\b",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        using var native = NativeImage(frame);
+        return Match(FishingImageSlot.Tool, native);
     }
 
     public static bool DetectStamina(CapturedFrame frame, StaminaVisionOptions settings)

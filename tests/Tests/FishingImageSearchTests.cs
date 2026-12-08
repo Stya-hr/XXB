@@ -46,7 +46,7 @@ internal static partial class Program
 
             var templatesWithoutNewCatch = Path.Combine(root, "templates-without-new-catch");
             Directory.CreateDirectory(templatesWithoutNewCatch);
-            foreach (var file in new[] { "bite_icon.png" })
+            foreach (var file in new[] { "bite_icon.png", "tab.png" })
                 File.Copy(Path.Combine(builtIn, file), Path.Combine(templatesWithoutNewCatch, file));
             var templatesOptionalForNewCatch = false;
             try
@@ -59,7 +59,7 @@ internal static partial class Program
             {
             }
             Check(templatesOptionalForNewCatch,
-                "tool OCR no longer requires a tool image template, and new-catch recognition requires none");
+                "new-catch recognition requires no image template");
 
             var region = new WindowRegion(270, 190, 300, 220);
             var bounds = FishingImageSearch.SearchBounds(region, 1600, 1000);
@@ -81,7 +81,7 @@ internal static partial class Program
             using var vision = new FishingVision(builtIn, runtimeOptions, dataDirectory: data,
                 ocrDirectory: Path.Combine(AppContext.BaseDirectory, "assets", "ocr"));
 
-            TestFishingToolTabOcr(vision);
+            TestFishingToolTabImage(vision);
             TestStaminaVision();
             TestNewCatchStopsRedLine(vision);
 
@@ -120,16 +120,16 @@ internal static partial class Program
         }
     }
 
-    private static void TestFishingToolTabOcr(FishingVision vision)
+    private static void TestFishingToolTabImage(FishingVision vision)
     {
         var screenshotPath = Path.Combine(AppContext.BaseDirectory, "TestAssets", "fishing-tool-tab.png");
         var screenshot = ReadCapture(screenshotPath, 10);
-        var detected = vision.Observe(screenshot, FishingStage.Reel, null, null);
-        Check(detected.Tool, "OCR recognizes the Tab fishing-tool label in the supplied screenshot");
+        Check(vision.DetectTool(screenshot),
+            "the grayscale image matcher recognizes the Tab fishing-tool label in the supplied screenshot");
 
         var withoutLabel = CreateTextCapture("无提示", 11);
-        var missed = vision.Observe(withoutLabel, FishingStage.Reel, null, null);
-        Check(!missed.Tool, "tool OCR ignores a frame without the Tab label");
+        Check(!vision.DetectTool(withoutLabel),
+            "the tool image matcher ignores a frame without the Tab label");
     }
 
     private static CapturedFrame ReadCapture(string path, long sequence)

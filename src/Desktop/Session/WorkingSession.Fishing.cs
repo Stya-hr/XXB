@@ -27,7 +27,8 @@ internal sealed partial class WorkingSession
         using var vision = options.Reel || options.Stamina || options.AutoFind || options.AutoPatrol
             ? new FishingVision(Path.Combine(AppContext.BaseDirectory, "assets", "templates"),
                 options.ReelVision, options.Reel, store.DataDirectory,
-                Path.Combine(AppContext.BaseDirectory, "assets", "ocr"))
+                Path.Combine(AppContext.BaseDirectory, "assets", "ocr"),
+                toolDetectionEnabled: options.AutoPatrol)
             : null;
         var useCoast = options.PatrolMethod == PatrolMethod.Coastline;
         var coastOptions = options.Coastline ?? new();
@@ -60,6 +61,7 @@ internal sealed partial class WorkingSession
         var searchCooldown = searchDelay;
         TimeSpan? navigationTabMissingSince = null;
         TimeSpan? navigationTabClickedAt = null;
+        TimeSpan? navigationTabNextClickAt = null;
         var lastNavigationTabCheckedAt = TimeSpan.MinValue;
         long sequence = 0;
         string? loggedNewCatchCue = null;
@@ -80,6 +82,7 @@ internal sealed partial class WorkingSession
         {
             navigationTabMissingSince = null;
             navigationTabClickedAt = null;
+            navigationTabNextClickAt = null;
             lastNavigationTabCheckedAt = TimeSpan.MinValue;
         }
         void PauseCoastPatrol()
@@ -267,6 +270,7 @@ internal sealed partial class WorkingSession
                             now - missingSince >= TimeSpan.FromSeconds(1))
                         {
                             navigationTabClickedAt = now;
+                            navigationTabNextClickAt = now + TimeSpan.FromSeconds(2);
                             Log(LogLevel.Warning, "钓鱼", "右下角 Tab 连续缺失 1 秒，点击左键尝试恢复");
                             input.ReleaseMouse();
                             input.Apply(frame, new FishingAction(ActionKind.PressLeft), SafeMode, false);
@@ -274,12 +278,21 @@ internal sealed partial class WorkingSession
                             finally { input.ReleaseMouse(); }
                         }
                         else if (navigationTabClickedAt is { } clickedAt &&
-                            now - clickedAt >= TimeSpan.FromSeconds(2))
+                            now - clickedAt >= TimeSpan.FromSeconds(10))
                         {
-                            Log(LogLevel.Error, "钓鱼", "左键点击后等待 2 秒，右下角 Tab 仍未恢复，停止钓鱼");
+                            Log(LogLevel.Error, "钓鱼", "左键点击后等待 10 秒，右下角 Tab 仍未恢复，停止钓鱼");
                             runLog?.SetStopReason("寻路 Tab 恢复失败，已停止钓鱼");
                             SetModuleRunning(ModuleId.Fishing, false);
                             throw new OperationCanceledException(cancellationToken);
+                        }
+                        else if (navigationTabNextClickAt is { } nextClickAt && now >= nextClickAt)
+                        {
+                            navigationTabNextClickAt = now + TimeSpan.FromSeconds(2);
+                            Log(LogLevel.Warning, "钓鱼", "右下角 Tab 仍未恢复，间隔 2 秒再次点击左键");
+                            input.ReleaseMouse();
+                            input.Apply(frame, new FishingAction(ActionKind.PressLeft), SafeMode, false);
+                            try { await Task.Delay(50, cancellationToken); }
+                            finally { input.ReleaseMouse(); }
                         }
                     }
                 }

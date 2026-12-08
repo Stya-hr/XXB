@@ -11,7 +11,7 @@ internal sealed class FishingImageAssets(string builtInDirectory, string? dataDi
             return File.ReadAllBytes(Path.Combine(builtInDirectory, slot switch
             {
                 FishingImageSlot.Bite => "bite_icon.png",
-                FishingImageSlot.Tool => "fishing_tool.png",
+                FishingImageSlot.Tool => "tab.png",
                 FishingImageSlot.NewCatch1 => "new_fish_1.png",
                 FishingImageSlot.NewCatch2 => "new_fish_2.png",
                 FishingImageSlot.NewCatch3 => "new_fish_3.png",

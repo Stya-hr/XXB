@@ -7,15 +7,20 @@ public sealed class RecognitionHistory(IReadOnlyDictionary<string, string> catal
 {
     private static readonly Regex Spaces = new(@"\s+");
     private static readonly Regex Chinese = new(@"\A[\u3400-\u4dbf\u4e00-\u9fff]+\z");
+    private static readonly IReadOnlyDictionary<char, char> OrthographicForms = new Dictionary<char, char>
+    {
+        ['鱂'] = '鳉', ['漿'] = '浆'
+    };
     private static readonly IReadOnlyDictionary<string, string> Aliases = new Dictionary<string, string>
     {
-        ["桂鱼"] = "鲑鱼", ["彩石磅皱"] = "彩石鳑鲏", ["庶目鱼"] = "遮目鱼", ["赵目鱼"] = "遮目鱼", ["意目鱼"] = "遮目鱼"
+        ["桂鱼"] = "鲑鱼", ["彩石磅皱"] = "彩石鳑鲏", ["庶目鱼"] = "遮目鱼", ["赵目鱼"] = "遮目鱼",
+        ["意目鱼"] = "遮目鱼", ["彩虹鳜"] = "彩虹鱥", ["蟑螂"] = "蜣螂"
     };
     private static readonly IReadOnlyDictionary<char, string> Confusions = new Dictionary<char, string>
     {
         ['毬'] = "球", ['魟'] = "红虹缸江", ['鮨'] = "指旨脂鳍", ['鲀'] = "纯吨钝炖屯",
         ['鲏'] = "皱披波破皮", ['鲔'] = "伟有佑侑", ['鲹'] = "参掺渗惨", ['鳀'] = "提堤题缇是",
-        ['鳇'] = "皇煌蝗凰惶", ['鳉'] = "将蒋奖桨酱", ['鳑'] = "磅旁傍膀榜", ['鳢'] = "礼醴理鲤",
+        ['鳇'] = "黄皇煌蝗凰惶", ['鳉'] = "将蒋奖桨酱", ['鳑'] = "磅旁傍膀榜", ['鳢'] = "礼醴理鲤",
         ['鿕'] = "丹舟凡", ['鲑'] = "桂娃洼蛙", ['鳜'] = "桂撅蕨厥"
     };
 
@@ -68,28 +73,47 @@ public sealed class RecognitionHistory(IReadOnlyDictionary<string, string> catal
     {
         if (catalog.ContainsKey(text))
             return text;
-        if (Aliases.TryGetValue(text, out var alias) && catalog.ContainsKey(alias))
+        var normalizedText = Normalize(text);
+        var normalizedCatalog = catalog.Keys
+            .Select(name => (Name: name, Normalized: Normalize(name)))
+            .ToArray();
+        var exact = normalizedCatalog.Where(entry => entry.Normalized == normalizedText).Take(2).ToArray();
+        if (exact.Length == 1)
+            return exact[0].Name;
+        if (exact.Length > 1)
+            return text;
+        if (Aliases.TryGetValue(normalizedText, out var alias) && catalog.ContainsKey(alias))
             return alias;
-        if (text.Length < 2 || !Chinese.IsMatch(text) || !catalog.Keys.Any(name => name.Length >= text.Length))
+        if (normalizedText.Length < 2 || !Chinese.IsMatch(normalizedText) ||
+            !normalizedCatalog.Any(entry => entry.Normalized.Length >= normalizedText.Length))
             return text;
 
-        var visual = catalog.Keys.Where(name => name.Length == text.Length &&
-            name.Select((character, index) => character == text[index] ||
-                Confusions.TryGetValue(character, out var values) && values.Contains(text[index])).All(match => match))
-            .Take(2).ToArray();
+        var visual = normalizedCatalog.Where(entry => entry.Normalized.Length == normalizedText.Length &&
+            entry.Normalized.Select((character, index) => character == normalizedText[index] ||
+                Confusions.TryGetValue(character, out var values) && values.Contains(normalizedText[index]))
+                .All(match => match))
+            .Select(entry => entry.Name).Distinct().Take(2).ToArray();
         if (visual.Length > 0)
             return visual.Length == 1 ? visual[0] : text;
-        for (var length = text.Length; length >= 2; length--)
+        for (var length = normalizedText.Length; length >= 2; length--)
         {
-            var prefix = text[..length];
-            var matches = catalog.Keys.Where(name => name.StartsWith(prefix, StringComparison.Ordinal)).Take(2).ToArray();
+            var prefix = normalizedText[..length];
+            var matches = normalizedCatalog.Where(entry =>
+                    entry.Normalized.StartsWith(prefix, StringComparison.Ordinal))
+                .Select(entry => entry.Name).Distinct().Take(2).ToArray();
             if (matches.Length > 0)
-                return matches.Length == 1 && matches[0].Length >= text.Length ? matches[0] : text;
+                return matches.Length == 1 && Normalize(matches[0]).Length >= normalizedText.Length
+                    ? matches[0] : text;
         }
-        var substitutions = catalog.Keys.Where(name => text.Length >= 3 && name.Length == text.Length &&
-            name.Where((character, index) => character != text[index]).Count() == 1).Take(2).ToArray();
+        var substitutions = normalizedCatalog.Where(entry => normalizedText.Length >= 3 &&
+                entry.Normalized.Length == normalizedText.Length &&
+                entry.Normalized.Where((character, index) => character != normalizedText[index]).Count() == 1)
+            .Select(entry => entry.Name).Distinct().Take(2).ToArray();
         return substitutions.Length == 1 ? substitutions[0] : text;
     }
+
+    private static string Normalize(string text) => string.Concat(text.Select(character =>
+        OrthographicForms.TryGetValue(character, out var simplified) ? simplified : character));
 
     private static void Change(Dictionary<string, int> counts, string name, int increment)
     {
