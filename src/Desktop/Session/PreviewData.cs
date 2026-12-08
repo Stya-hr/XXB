@@ -13,7 +13,8 @@ internal enum PreviewMarker
     BiteRegion = 1 << 7, ReelRegion = 1 << 8, Feet = 1 << 9,
     Ring = 1 << 10, Direction = 1 << 11, Points = 1 << 12, Mask = 1 << 13,
     TabRegion = 1 << 14,
-    All = (1 << 15) - 1
+    NewCatchDialogueRegion = 1 << 15,
+    All = (1 << 16) - 1
 }
 
 internal sealed record PreviewPreferences(PreviewMarker Markers = PreviewMarker.None, bool PanelOpen = false,

@@ -86,6 +86,7 @@ public sealed record ReelVisionOptions(int BiteThreshold = 80, int LineSegments 
     public int RedLineHueLowEnd { get; init; } = DefaultRedLineHueLowEnd;
     public WindowRegion BiteRegion { get; init; } = WindowRegion.Full;
     public WindowRegion TensionRegion { get; init; } = new(400, 300, 1380, 350);
+    public WindowRegion NewCatchDialogueRegion { get; init; } = new(1328, 780, 120, 100);
     public Dictionary<FishingImageSlot, ImageSearchOptions>? ImageSearches { get; init; }
 
     public ImageSearchOptions ImageSearch(FishingImageSlot slot)

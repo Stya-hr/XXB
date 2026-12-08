@@ -86,6 +86,13 @@ public sealed class FishingCycle(FishingOptions? settings = null)
     /// </summary>
     public bool HasRecentFishHit(TimeSpan now)
     {
+        var (samples, hits) = SightingWindowCounts(now);
+        return samples >= 2 && hits * 100 >= samples * sightingHitPercent;
+    }
+
+    /// <summary>停巡线判据所用窗口内的样本数与命中数（只读，供日志诊断）。</summary>
+    public (int Samples, int Hits) SightingWindowCounts(TimeSpan now)
+    {
         var samples = 0;
         var hits = 0;
         var window = TimeSpan.FromMilliseconds(sightingWindowMilliseconds);
@@ -99,7 +106,7 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                 hits++;
         }
 
-        return samples >= 2 && hits * 100 >= samples * sightingHitPercent;
+        return (samples, hits);
     }
 
     /// <summary>

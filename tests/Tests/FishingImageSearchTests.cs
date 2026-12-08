@@ -44,22 +44,22 @@ internal static partial class Program
             Check(persistedColor.ColorMatch,
                 "color matching setting persists with the selected bite template");
 
-            var templatesWithoutNewCatch = Path.Combine(root, "templates-without-new-catch");
-            Directory.CreateDirectory(templatesWithoutNewCatch);
+            var templatesWithoutDialogue = Path.Combine(root, "templates-without-dialogue");
+            Directory.CreateDirectory(templatesWithoutDialogue);
             foreach (var file in new[] { "bite_icon.png", "tab.png" })
-                File.Copy(Path.Combine(builtIn, file), Path.Combine(templatesWithoutNewCatch, file));
-            var templatesOptionalForNewCatch = false;
+                File.Copy(Path.Combine(builtIn, file), Path.Combine(templatesWithoutDialogue, file));
+            var missingDialogueTemplateRejected = false;
             try
             {
-                using var visionWithoutThird = new FishingVision(templatesWithoutNewCatch,
-                    ocrDirectory: Path.Combine(AppContext.BaseDirectory, "assets", "ocr"));
-                templatesOptionalForNewCatch = true;
+                using var visionWithoutDialogue = new FishingVision(templatesWithoutDialogue);
             }
-            catch (FileNotFoundException error) when (error.FileName?.Contains("new_fish_", StringComparison.Ordinal) == true)
+            catch (FileNotFoundException error) when (
+                error.FileName?.Contains("new_catch_dialogue.png", StringComparison.Ordinal) == true)
             {
+                missingDialogueTemplateRejected = true;
             }
-            Check(templatesOptionalForNewCatch,
-                "new-catch recognition requires no image template");
+            Check(missingDialogueTemplateRejected,
+                "new-catch image recognition requires its dialogue template");
 
             var region = new WindowRegion(270, 190, 300, 220);
             var bounds = FishingImageSearch.SearchBounds(region, 1600, 1000);
@@ -78,8 +78,7 @@ internal static partial class Program
                     [FishingImageSlot.Bite] = new(Similarity: 80, Asset: assetId)
                 }
             };
-            using var vision = new FishingVision(builtIn, runtimeOptions, dataDirectory: data,
-                ocrDirectory: Path.Combine(AppContext.BaseDirectory, "assets", "ocr"));
+            using var vision = new FishingVision(builtIn, runtimeOptions, dataDirectory: data);
 
             TestFishingToolTabImage(vision);
             TestStaminaVision();
@@ -166,15 +165,15 @@ internal static partial class Program
     private static void TestNewCatchStopsRedLine(FishingVision vision)
     {
         var plainFrame = WithRedLine(CreateTextCapture("无提示", 20), 20);
-        var catchFrame = WithRedLine(CreateTextCapture("到达", 21), 21);
-        var afterCatchFrame = WithRedLine(CreateTextCapture("无提示", 22), 22);
+        var textOnlyFrame = WithRedLine(CreateTextCapture("到达", 21), 21);
+        var laterTextFrame = WithRedLine(CreateTextCapture("鲑鱼获得奖励", 22), 22);
         var plain = vision.Observe(plainFrame, FishingStage.Reel, null, null);
-        var caught = vision.Observe(catchFrame, FishingStage.Reel, null, null);
-        var afterCatch = vision.Observe(afterCatchFrame, FishingStage.Reel, null, null);
+        var textOnly = vision.Observe(textOnlyFrame, FishingStage.Reel, null, null);
+        var laterText = vision.Observe(laterTextFrame, FishingStage.Reel, null, null);
         Check(plain.RedLine && !plain.NewCatch,
-            "red-line detection remains active before the catch cue");
-        Check(caught.NewCatch && !caught.RedLine && afterCatch.NewCatch && !afterCatch.RedLine,
-            "the catch cue stays latched and skips red-line detection on later frames");
+            "red-line detection remains active when no dialogue template is present");
+        Check(textOnly.RedLine && !textOnly.NewCatch && laterText.RedLine && !laterText.NewCatch,
+            "OCR text alone no longer triggers new-catch detection or suppresses red-line detection");
     }
 
     private static CapturedFrame WithRedLine(CapturedFrame frame, long sequence)

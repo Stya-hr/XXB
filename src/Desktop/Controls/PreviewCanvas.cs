@@ -23,6 +23,7 @@ public sealed class PreviewCanvas : FrameworkElement
     private static readonly Pen StaminaPen = MakePen(Colors.Magenta);
     private static readonly Pen BitePen = MakePen(Colors.Cyan);
     private static readonly Pen ReelPen = MakePen(Colors.Orange);
+    private static readonly Pen NewCatchPen = MakePen(Colors.LightCoral);
     private static readonly Pen RingPen = MakePen(Colors.LightBlue);
     private static readonly Pen DirectionPen = MakePen(Colors.Yellow, 4);
     private static readonly Pen PreviousRegionPen = new(Brushes.White, 1.5) { DashStyle = DashStyles.Dash };
@@ -241,6 +242,8 @@ public sealed class PreviewCanvas : FrameworkElement
         DrawRegion(PreviewMarker.StaminaRegion, "体力", StaminaPen, ToRect(options.StaminaVision.Region));
         DrawRegion(PreviewMarker.BiteRegion, "咬钩", BitePen, ToRect(reel.BiteRegion));
         DrawRegion(PreviewMarker.ReelRegion, "拉线", ReelPen, ToRect(reel.TensionRegion));
+        DrawRegion(PreviewMarker.NewCatchDialogueRegion, "新鱼对话模板", NewCatchPen,
+            ToRect(reel.NewCatchDialogueRegion));
         if (Shows(PreviewMarker.Feet))
             Cross(feet, ReelPen, "人物基准点");
 

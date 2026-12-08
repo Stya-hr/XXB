@@ -923,6 +923,9 @@ internal static partial class Program
             { Keys: MovementKeys.Right, DockDetour: false }, "follow confirmed shore");
         Check(patrol.Update(sample with { Gap = 70 }, TimeSpan.FromSeconds(.3), false).Keys ==
             (MovementKeys.Back | MovementKeys.Right), "follow a clear diagonal while increasing distance");
+        Check(patrol.Update(sample with { Gap = 250 }, TimeSpan.FromSeconds(.4), false) is
+            { Keys: MovementKeys.Forward, Phase: "岸距过远：只按前进" },
+            "press W only when the shore gap exceeds twice the target");
         var leftPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Left });
         leftPatrol.Update(sample, TimeSpan.Zero, false);
         leftPatrol.Update(sample, TimeSpan.FromSeconds(.1), false);
@@ -992,8 +995,24 @@ internal static partial class Program
 
         var search = new CoastlinePatrol(options with { TurnSpeed = 1000, MinimumTurnSpeed = 400 });
         var lost = sample with { Heading = null };
-        Check(search.Update(lost, TimeSpan.Zero, false).Turn == -20 &&
-            search.Update(lost, TimeSpan.FromSeconds(4), false).Stop, "use configured turn floor and stop a lost-coast search");
+        var held = search.Update(lost, TimeSpan.Zero, false);
+        Check(held.Turn == -20 && held.Phase == "寻找海岸" && !held.Stop,
+            "use configured turn floor while still hunting for the coastline");
+        var lateHold = search.Update(lost, TimeSpan.FromSeconds(3.9), false);
+        Check(lateHold.Phase == "寻找海岸" && !lateHold.Stop,
+            "a lost coastline keeps turning gently through the first four seconds");
+        var sweepStart = search.Update(lost, TimeSpan.FromSeconds(4.2), false);
+        Check(sweepStart.Phase == "扫描海岸" && !sweepStart.Stop && Math.Abs(sweepStart.Turn) > 20,
+            "four seconds without a coastline switches to sweeping the view");
+        var sweepFlip = search.Update(lost, TimeSpan.FromSeconds(4.8), false);
+        Check(sweepFlip.Phase == "扫描海岸" && Math.Sign(sweepFlip.Turn) != Math.Sign(sweepStart.Turn),
+            "the sweep alternates direction");
+        var sweepWide = search.Update(lost, TimeSpan.FromSeconds(7.9), false);
+        Check(sweepWide.Phase == "扫描海岸" && !sweepWide.Stop &&
+            Math.Abs(sweepWide.Turn) > Math.Abs(sweepStart.Turn),
+            "the sweep widens as it approaches the end of its window");
+        Check(search.Update(lost, TimeSpan.FromSeconds(8.2), false).Stop,
+            "stop patrolling only after both the hold and the sweep fail");
         var seaPatrol = new CoastlinePatrol(options with { AllowSeaOnlyNavigation = true });
         seaPatrol.Update(seaOnly, TimeSpan.Zero, false);
         seaPatrol.Update(seaOnly, TimeSpan.FromSeconds(.1), false);
@@ -2214,7 +2233,7 @@ internal static partial class Program
         var original = session.Region;
         var set = new WindowRegion(480, 270, 480, 270);
         Toggle(mode);
-        Check(mode.IsChecked == true && target.Items.Count == 6, "preview toolbar selects any of the six regions");
+        Check(mode.IsChecked == true && target.Items.Count == 7, "preview toolbar selects any of the seven regions");
         preview.Width = preview.MinWidth;
         preview.Height = preview.MinHeight;
         preview.UpdateLayout();

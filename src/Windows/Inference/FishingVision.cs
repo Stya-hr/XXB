@@ -1,36 +1,33 @@
-using System.IO;
 using OpenCvSharp;
 using XXB.Core.Abstractions;
 using XXB.Core.Fishing;
 using XXB.Windows.Capture;
 using XXB.Windows.Storage;
-using XXB.Windows.Ocr;
 
 namespace XXB.Windows.Inference;
 
 public sealed class FishingVision : IDisposable
 {
     private readonly ReelVisionOptions options;
-    private readonly NewCatchDialogueTracker newCatchDialogue = new();
-    private PaddleTextRecognizer? textRecognizer;
+    private string? newCatchDialogueCue;
     public static readonly WindowRegion ToolLabelRegion = new(1774, 885, 114, 60);
     public static readonly WindowRegion NewCatchRegion = new(422, 734, 1075, 335);
-    private const int NewCatchDetectionDimension = 960;
     private readonly Dictionary<FishingImageSlot, FishingImageSearch> searches = [];
 
     public FishingVision(string directory, ReelVisionOptions? settings = null,
-        bool reelEnabled = true, string? dataDirectory = null,
-        string? ocrDirectory = null, bool toolDetectionEnabled = false)
+        bool reelEnabled = true, string? dataDirectory = null, bool toolDetectionEnabled = false)
     {
         options = settings ?? new();
         if (!reelEnabled && !toolDetectionEnabled)
             return;
-        ocrDirectory ??= Path.Combine(AppContext.BaseDirectory, "assets", "ocr");
         try
         {
-            var searchableSlots = new List<FishingImageSlot>(2);
+            var searchableSlots = new List<FishingImageSlot>(3);
             if (reelEnabled)
+            {
                 searchableSlots.Add(FishingImageSlot.Bite);
+                searchableSlots.Add(FishingImageSlot.NewCatchDialogue);
+            }
             if (reelEnabled || toolDetectionEnabled)
                 searchableSlots.Add(FishingImageSlot.Tool);
 
@@ -40,13 +37,11 @@ public sealed class FishingVision : IDisposable
                 foreach (var slot in searchableSlots)
                 {
                     var config = options.ImageSearch(slot);
-                    if (slot == FishingImageSlot.Tool)
+                    if (slot is FishingImageSlot.Tool or FishingImageSlot.NewCatchDialogue)
                         config = config with { ColorMatch = false };
                     searches.Add(slot, new(assets.Read(slot, config.Asset), config, config.Asset is not null));
                 }
             }
-            if (reelEnabled)
-                textRecognizer = new PaddleTextRecognizer(ocrDirectory);
         }
         catch
         {
@@ -59,6 +54,7 @@ public sealed class FishingVision : IDisposable
     {
         FishingImageSlot.Bite => options.BiteRegion,
         FishingImageSlot.Tool => ToolLabelRegion,
+        FishingImageSlot.NewCatchDialogue => options.NewCatchDialogueRegion,
         _ => NewCatchRegion
     };
 
@@ -84,7 +80,7 @@ public sealed class FishingVision : IDisposable
         bool listenForBite = false)
     {
         if (stage != FishingStage.Reel)
-            newCatchDialogue.Reset();
+            newCatchDialogueCue = null;
         if (stage is not (FishingStage.Bite or FishingStage.Reel) && !listenForBite)
             return new(fish, bobber, false, false, false);
         var reeling = stage == FishingStage.Reel;
@@ -96,10 +92,8 @@ public sealed class FishingVision : IDisposable
                 false, false);
         }
 
-        var text = newCatchDialogue.MatchedCue is null
-            ? textRecognizer?.Recognize(frame, NewCatchRegion, NewCatchDetectionDimension)
-            : null;
-        var newCatch = newCatchDialogue.Observe(text, stage);
+        newCatchDialogueCue ??= Match(FishingImageSlot.NewCatchDialogue, native) ? "对话框图标模板" : null;
+        var newCatch = newCatchDialogueCue is not null;
         var tool = Match(FishingImageSlot.Tool, native);
         var redLine = false;
         if (!newCatch)
@@ -109,7 +103,7 @@ public sealed class FishingVision : IDisposable
             redLine = HasRedLine(red, options);
         }
         return new(fish, bobber, false, tool, redLine,
-            NewCatch: newCatch, NewCatchCue: newCatchDialogue.MatchedCue);
+            NewCatch: newCatch, NewCatchCue: newCatchDialogueCue);
     }
 
     public bool DetectTool(CapturedFrame frame)
@@ -146,8 +140,6 @@ public sealed class FishingVision : IDisposable
         foreach (var search in searches.Values)
             search.Dispose();
         searches.Clear();
-        textRecognizer?.Dispose();
-        textRecognizer = null;
     }
 
     private static bool HasStaminaWarning(Mat stamina)

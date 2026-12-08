@@ -281,6 +281,14 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
     private static readonly TimeSpan AutoDockBack = TimeSpan.FromMilliseconds(1000);
     private static readonly TimeSpan AutoDockSide = TimeSpan.FromMilliseconds(2000);
     private static readonly TimeSpan AutoDockForward = TimeSpan.FromMilliseconds(3000);
+    /// <summary>找不到海岸线时先原地小幅转向的时长。</summary>
+    private static readonly TimeSpan CoastScanHold = TimeSpan.FromSeconds(4);
+    /// <summary>原地找过之后左右扫描的时长；仍无海岸线才停止巡线。</summary>
+    private static readonly TimeSpan CoastScanDuration = TimeSpan.FromSeconds(4);
+    /// <summary>扫描时左右换向的周期（ms）。</summary>
+    private const int CoastScanFlipMilliseconds = 500;
+    /// <summary>扫描幅度上限（相对 TurnSpeed 的倍数），随扫描进度从 .30 线性增长到此值。</summary>
+    private const double CoastScanMaxRatio = 1.5;
     private readonly Queue<(TimeSpan Time, bool Hit)> autoReverseSamples = [];
     private TimeSpan? dockSince;
     private TimeSpan? unresolvedSince;
@@ -384,8 +392,10 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             ready = 0;
             heading = null;
             steering = false;
-            return Wait("寻找海岸", Turn(.30), 4);
+            return ScanForCoast();
         }
+        // 看到海岸线就清零"找海岸"计时，避免短暂丢失后又立刻判失败。
+        unresolvedSince = null;
 
         // TargetX 是“向右巡线”时的目标值。向左巡线时海岸线斜率符号相反，
         // 取补数（43 ↔ 57）才能让两个方向的贴海角度对称，否则一边贴海、一边爬岸。
@@ -409,6 +419,9 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         }
         if (++ready < 3)
             return new(MovementKeys.None, correction, "确认海岸方向");
+        // 兜底：岸距超过目标岸距两倍时，忽略侧移组合与可走性筛选，只按 W 把人往岸边拉。
+        if (sample.Gap is { } overGap && overGap > options.ShoreGap * 2)
+            return new(MovementKeys.Forward, correction, "岸距过远：只按前进");
         var distanceCorrection = sample.Gap switch
         {
             { } gap when gap < options.ShoreGap - 35 => MovementKeys.Back,
@@ -444,6 +457,32 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             return !safeMode && now - unresolvedSince.Value >= TimeSpan.FromSeconds(seconds)
                 ? new(MovementKeys.None, 0, phase, Stop: true)
                 : new(MovementKeys.None, angle, phase);
+        }
+
+        // 没有海岸线：先原地小幅找 CoastScanHold，再左右扫描 CoastScanDuration（幅度递增），仍无才停。
+        CoastlineDecision ScanForCoast()
+        {
+            if (unresolvedPhase is not ("寻找海岸" or "扫描海岸") || unresolvedSince is null)
+                unresolvedSince = now;
+            var elapsed = now - unresolvedSince.Value;
+            if (elapsed < CoastScanHold)
+            {
+                unresolvedPhase = "寻找海岸";
+                return new(MovementKeys.None, Turn(.30), "寻找海岸");
+            }
+
+            unresolvedPhase = "扫描海岸";
+            var scanElapsed = elapsed - CoastScanHold;
+            if (scanElapsed >= CoastScanDuration)
+                return safeMode
+                    ? new(MovementKeys.None, 0, "扫描海岸")
+                    : new(MovementKeys.None, 0, "扫描海岸", Stop: true);
+
+            // 每 CoastScanFlipMilliseconds 换一次方向，幅度从 .30 线性涨到 CoastScanMaxRatio。
+            var progress = Math.Clamp(scanElapsed.TotalMilliseconds / CoastScanDuration.TotalMilliseconds, 0, 1);
+            var flip = (long)(scanElapsed.TotalMilliseconds / CoastScanFlipMilliseconds);
+            var direction = flip % 2 == 0 ? 1 : -1;
+            return new(MovementKeys.None, direction * Turn(.30 + (CoastScanMaxRatio - .30) * progress), "扫描海岸");
         }
     }
 

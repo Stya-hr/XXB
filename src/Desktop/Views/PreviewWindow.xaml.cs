@@ -38,6 +38,7 @@ public partial class PreviewWindow : WorkbenchWindow
         AddGroup("基准", (PreviewMarker.FindRegion, "找鱼范围"), (PreviewMarker.OcrRegion, "OCR 识别范围"),
             (PreviewMarker.StaminaRegion, "体力范围"), (PreviewMarker.BiteRegion, "咬钩范围"),
             (PreviewMarker.ReelRegion, "拉线范围"), (PreviewMarker.TabRegion, "Tab监测范围"),
+            (PreviewMarker.NewCatchDialogueRegion, "新鱼对话模板范围"),
             (PreviewMarker.Feet, "人物基准点"));
         AddGroup("寻路", (PreviewMarker.Ring, "采样环"), (PreviewMarker.Direction, "方向线"),
             (PreviewMarker.Points, "采样点"), (PreviewMarker.Mask, "掩码叠加"));

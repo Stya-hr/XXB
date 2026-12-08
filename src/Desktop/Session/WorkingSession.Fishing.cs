@@ -27,7 +27,6 @@ internal sealed partial class WorkingSession
         using var vision = options.Reel || options.Stamina || options.AutoFind || options.AutoPatrol
             ? new FishingVision(Path.Combine(AppContext.BaseDirectory, "assets", "templates"),
                 options.ReelVision, options.Reel, store.DataDirectory,
-                Path.Combine(AppContext.BaseDirectory, "assets", "ocr"),
                 toolDetectionEnabled: options.AutoPatrol)
             : null;
         var useCoast = options.PatrolMethod == PatrolMethod.Coastline;
@@ -46,6 +45,7 @@ internal sealed partial class WorkingSession
         CoastlinePatrol? coast = null;
         var coastPatrolActive = false;
         CoastlineDecision previousCoastAction = default;
+        var lastCoastPhase = string.Empty;
         var clock = Stopwatch.StartNew();
         var lastPatrolMode = (bool?)null;
         var alignEnteredAt = TimeSpan.Zero;
@@ -339,8 +339,13 @@ internal sealed partial class WorkingSession
                         coast ??= new CoastlinePatrol(coastOptions);
                         coastPatrolActive = true;
                         decision = coast.Update(observation, now, SafeMode);
-                        if (decision.DirectionChanged)
-                            Log(LogLevel.Normal, "钓鱼", decision.Phase);
+                        if (decision.Phase != lastCoastPhase)
+                        {
+                            lastCoastPhase = decision.Phase;
+                            // 只在换向或进入"找海岸/扫描海岸"时回报，避免绕码头阶段刷屏。
+                            if (decision.DirectionChanged || decision.Phase is "寻找海岸" or "扫描海岸")
+                                Log(LogLevel.Normal, "钓鱼", decision.Phase);
+                        }
                         previousCoastAction = SafeMode ? default : decision;
                     }
                     else
@@ -417,7 +422,7 @@ internal sealed partial class WorkingSession
                     observed.NewCatchCue is { } cue && loggedNewCatchCue is null)
                 {
                     loggedNewCatchCue = cue;
-                    Log(LogLevel.Normal, "钓鱼", $"新收获对话首段匹配标记：{cue}，开始点击识别区域");
+                    Log(LogLevel.Normal, "钓鱼", $"新收获对话模板命中：{cue}，开始点击识别区域");
                 }
                 FishingAction[] actions = navigationTabPaused ? [] : cycle.Tick(observed, now);
                 var transition = navigationTabPaused ? null : cycle.LastTransition;
@@ -523,16 +528,22 @@ internal sealed partial class WorkingSession
                                         : spread > 150
                                             ? $"命中点跳动 {spread:F0}px，需≤150px"
                                             : "条件已满足";
-                        var patrolState = patrol is not null || coastPatrolActive ? "进行中" : "未启用";
+                        var patrolState = patrol is not null || coastPatrolActive
+                            ? "进行中"
+                            : !needPatrol && searchCooldown > now
+                                ? $"冷却{(searchCooldown - now).TotalSeconds:F0}s"
+                                : !snapshot.LineReady ? "模型未就绪" : "未启用";
+                        var (sightingSamples, sightingHits) = cycle.SightingWindowCounts(now);
+                        var sightingRate = sightingSamples == 0 ? 0 : sightingHits * 100 / sightingSamples;
                         var sighting = fishSighted
-                            ? "已看到鱼(停巡线)"
-                            : $"命中率 {hitRate}%，停巡线需≥{find.SightingHitPercent}%";
+                            ? $"已看到鱼(停巡线) {sightingHits}/{sightingSamples}"
+                            : $"{find.SightingWindowMilliseconds}ms 内 {sightingHits}/{sightingSamples}" +
+                            $"({sightingRate}%)，需≥{find.SightingHitPercent}%";
                         Log(LogLevel.Normal, "钓鱼",
                             $"找鱼｜检测区 {area}｜" +
                             $"目标 {(observed.Fish is { } seed ? $"x={seed.X:F0} y={seed.Y:F0}" : "未检出")}｜" +
-                            $"{find.SightingWindowMilliseconds}ms窗口 {samples}帧/{hits}中({hitRate}%) " +
-                            $"跨度{span.TotalMilliseconds:F0}ms 跳动{spread:F0}px｜{blocking}｜" +
-                            $"巡线 {patrolState}｜{sighting}");
+                            $"1秒采样 {samples}帧(跨度{span.TotalMilliseconds:F0}ms) 跳动{spread:F0}px｜{blocking}｜" +
+                            $"巡线 {patrolState}｜停巡线 {sighting}");
                     }
                 }
                 // 红线消失后重置循环，下次红线出现时重新从“松手等 interval”开始。
@@ -655,7 +666,7 @@ internal sealed partial class WorkingSession
                 $"检测到咬钩，按键投递延迟{press.TotalMilliseconds:F1}ms，进入{phase}",
             FishingTransitionReason.BiteDetected => $"检测到咬钩，进入{phase}",
             FishingTransitionReason.BiteTimeout => $"未检测到咬钩，返回{phase}",
-            FishingTransitionReason.NewCatch => $"识别到新收获｜首段匹配标记：{transition.Evidence ?? "未知"}｜返回{phase}",
+            FishingTransitionReason.NewCatch => $"识别到新收获｜对话模板：{transition.Evidence ?? "未知"}｜返回{phase}",
             FishingTransitionReason.ToolVisible => "收线阶段结束",
             FishingTransitionReason.ReelTimeout => $"收线超时，返回{phase}｜未确认收获",
             _ => phase

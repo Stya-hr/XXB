@@ -770,6 +770,8 @@
                                                            AutomationProperties.AutomationId="BiteColorMatch"
                                                            ToolTip="默认使用灰度匹配；启用后按颜色匹配咬钩模板。" />
                                     <ContentControl ContentTemplate="{StaticResource RegionEditor}" Content="{Binding BiteRegion}" Focusable="False" />
+                                    <TextBlock Text="新鱼对话识别" Style="{StaticResource FishingHeading}" Margin="0,12,0,4" />
+                                    <ContentControl ContentTemplate="{StaticResource RegionEditor}" Content="{Binding NewCatchDialogueRegion}" Focusable="False" />
                                 </StackPanel>
                             </controls:FishingColumns.Left>
                             <controls:FishingColumns.Right>

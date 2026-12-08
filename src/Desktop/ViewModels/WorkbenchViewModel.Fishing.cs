@@ -380,6 +380,7 @@ internal sealed partial class WorkbenchViewModel
     public RecognitionRegionEditor GeneralFindRegion { get; private set; } = null!;
     public RecognitionRegionEditor BiteRegion { get; private set; } = null!;
     public RecognitionRegionEditor TensionRegion { get; private set; } = null!;
+    public RecognitionRegionEditor NewCatchDialogueRegion { get; private set; } = null!;
     public RecognitionRegionEditor StaminaRegion { get; private set; } = null!;
     public RecognitionRegionEditor OcrRegion { get; private set; } = null!;
 
@@ -409,9 +410,11 @@ internal sealed partial class WorkbenchViewModel
         GeneralFindRegion = new(session, PickPreviewRegion, RecognitionRegion.GeneralFind, "其他阶段找鱼");
         BiteRegion = new(session, PickPreviewRegion, RecognitionRegion.Bite, "咬钩检测区域");
         TensionRegion = new(session, PickPreviewRegion, RecognitionRegion.Tension, "张力检测区域");
+        NewCatchDialogueRegion = new(session, PickPreviewRegion, RecognitionRegion.NewCatchDialogue, "新鱼对话模板区域");
         StaminaRegion = new(session, PickPreviewRegion, RecognitionRegion.Stamina, "检测区域");
         OcrRegion = new(session, PickPreviewRegion, RecognitionRegion.Ocr, "识别区域");
-        regionEditors = [PatrolFindRegion, GeneralFindRegion, BiteRegion, TensionRegion, StaminaRegion, OcrRegion];
+        regionEditors = [PatrolFindRegion, GeneralFindRegion, BiteRegion, TensionRegion, NewCatchDialogueRegion,
+            StaminaRegion, OcrRegion];
     }
 
     private void CancelRegionEdits()
