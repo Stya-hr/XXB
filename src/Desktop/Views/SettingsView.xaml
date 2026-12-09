@@ -106,12 +106,28 @@
                                 <StackPanel Grid.Column="1">
                                     <TextBlock Text="{Binding UpdateStatus}" TextWrapping="Wrap"
                                                AutomationProperties.AutomationId="UpdateStatus" />
-                                    <TextBlock Text="{Binding UpdateReleaseNotes}" TextWrapping="Wrap"
-                                               Foreground="{DynamicResource Muted}" Margin="0,6,0,0"
-                                               AutomationProperties.AutomationId="UpdateReleaseNotes" />
-                                    <Button Content="检查更新" HorizontalAlignment="Left" Margin="0,8,0,0"
+                                    <TextBlock Text="{Binding UpdateReleaseNotesHeading}" FontWeight="SemiBold"
+                                               Margin="0,8,0,4"
+                                               Visibility="{Binding HasAvailableUpdate, Converter={StaticResource VisibleWhen}}" />
+                                    <ScrollViewer MaxHeight="180" VerticalScrollBarVisibility="Auto"
+                                                  Visibility="{Binding HasAvailableUpdate, Converter={StaticResource VisibleWhen}}">
+                                        <TextBlock Text="{Binding UpdateReleaseNotes}" TextWrapping="Wrap"
+                                                   Foreground="{DynamicResource Muted}"
+                                                   AutomationProperties.AutomationId="UpdateReleaseNotes" />
+                                    </ScrollViewer>
+                                    <Button HorizontalAlignment="Left" Margin="0,8,0,0"
                                             Command="{Binding CheckForUpdates}"
-                                            AutomationProperties.AutomationId="CheckForUpdates" />
+                                            AutomationProperties.AutomationId="CheckForUpdates">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="检查更新" />
+                                            <Border Margin="8,0,0,0" Padding="7,2" CornerRadius="4"
+                                                    Background="{DynamicResource Soft}"
+                                                    Visibility="{Binding HasAvailableUpdate, Converter={StaticResource VisibleWhen}}">
+                                                <TextBlock Text="{Binding UpdateBadgeText}" Foreground="{DynamicResource Accent}"
+                                                           FontSize="12" FontWeight="SemiBold" />
+                                            </Border>
+                                        </StackPanel>
+                                    </Button>
                                 </StackPanel>
                             </Grid>
                         </Border>

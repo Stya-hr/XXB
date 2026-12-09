@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace XXB.Core.CreatureOcr;
@@ -7,6 +8,7 @@ public sealed class RecognitionHistory(IReadOnlyDictionary<string, string> catal
 {
     private static readonly Regex Spaces = new(@"\s+");
     private static readonly Regex Chinese = new(@"\A[\u3400-\u4dbf\u4e00-\u9fff]+\z");
+    private static readonly Regex EnglishOrDigits = new(@"\A[A-Za-z\p{Nd}]+\z");
     private static readonly IReadOnlyDictionary<char, char> OrthographicForms = new Dictionary<char, char>
     {
         ['鱂'] = '鳉', ['漿'] = '浆'
@@ -45,8 +47,14 @@ public sealed class RecognitionHistory(IReadOnlyDictionary<string, string> catal
             return null;
         }
 
-        emptyReadings = 0;
         var compact = text.Replace(" ", "");
+        var characters = StringInfo.GetTextElementEnumerator(compact);
+        var hasCharacter = characters.MoveNext();
+        var hasMultipleCharacters = hasCharacter && characters.MoveNext();
+        if (!hasCharacter || !hasMultipleCharacters || EnglishOrDigits.IsMatch(compact))
+            return null;
+
+        emptyReadings = 0;
         votes.Enqueue(Chinese.IsMatch(compact) ? compact : text);
         if (votes.Count > 5)
             votes.Dequeue();

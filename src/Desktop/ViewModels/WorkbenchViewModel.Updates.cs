@@ -11,6 +11,7 @@ internal sealed partial class WorkbenchViewModel
     private static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromMinutes(30);
     private readonly HashSet<string> automaticallyPromptedVersions = new(StringComparer.Ordinal);
     private UpdateService? updateService;
+    private UpdateService.AvailableUpdate? availableUpdate;
     private DispatcherTimer? updateCheckTimer;
     private bool updateBusy;
     private string updateStatus = "自动更新仅适用于便携版。";
@@ -21,6 +22,13 @@ internal sealed partial class WorkbenchViewModel
     public UiCommand CheckForUpdates { get; private set; } = null!;
     public string UpdateStatus => updateStatus;
     public string UpdateReleaseNotes => updateReleaseNotes;
+    public bool HasAvailableUpdate => availableUpdate is not null;
+    public string UpdateBadgeText => availableUpdate is { } update
+        ? $"新版本 v{update.Version}"
+        : "";
+    public string UpdateReleaseNotesHeading => availableUpdate is { } update
+        ? $"XXB {update.Version} 更新内容"
+        : "更新内容";
     internal bool IsUpdateRestartPending => updateRestartPending;
 
     internal bool PrepareForApplicationClosing()
@@ -62,7 +70,6 @@ internal sealed partial class WorkbenchViewModel
         RefreshUpdateCommands();
         if (manual)
         {
-            SetUpdateReleaseNotes("");
             SetUpdateStatus("正在检查更新…");
         }
         try
@@ -70,12 +77,14 @@ internal sealed partial class WorkbenchViewModel
             var result = await updateService.CheckAsync();
             if (result.Update is not { } update)
             {
+                SetAvailableUpdate(null);
                 SetUpdateReleaseNotes("");
                 SetUpdateStatus(result.SourceWarning ??
                     $"已是最新版本（{result.CurrentVersion}）。");
                 return;
             }
 
+            SetAvailableUpdate(update);
             SetUpdateReleaseNotes(result.ReleaseNotes is { Length: > 0 } notes
                 ? notes
                 : "此版本没有可用的发行说明。");
@@ -210,5 +219,17 @@ internal sealed partial class WorkbenchViewModel
 
         updateReleaseNotes = value;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(UpdateReleaseNotes)));
+    }
+
+    private void SetAvailableUpdate(UpdateService.AvailableUpdate? value)
+    {
+        var versionChanged = availableUpdate?.Version != value?.Version;
+        availableUpdate = value;
+        if (!versionChanged)
+            return;
+
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasAvailableUpdate)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(UpdateBadgeText)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(UpdateReleaseNotesHeading)));
     }
 }

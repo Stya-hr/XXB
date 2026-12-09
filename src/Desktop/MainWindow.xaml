@@ -11,6 +11,25 @@
                 <TextBlock Text="{Binding}" VerticalAlignment="Center" />
             </StackPanel>
         </DataTemplate>
+        <DataTemplate x:Key="SettingsNavLabel">
+            <Grid Width="102">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}"
+                               Style="{StaticResource Glyph}" />
+                    <TextBlock Text="{Binding}" VerticalAlignment="Center" />
+                </StackPanel>
+                <Border Grid.Column="1" Padding="4,1" CornerRadius="4"
+                        Background="{DynamicResource Accent}" IsHitTestVisible="False"
+                        Visibility="{Binding DataContext.HasAvailableUpdate, RelativeSource={RelativeSource AncestorType=Button}, Converter={StaticResource VisibleWhen}}">
+                    <TextBlock Text="新" FontSize="10" FontWeight="SemiBold"
+                               Foreground="{DynamicResource OnAccent}" />
+                </Border>
+            </Grid>
+        </DataTemplate>
         <Style x:Key="ShellNav" TargetType="Button" BasedOn="{StaticResource NavButton}">
             <Setter Property="Command" Value="{Binding Navigate}" />
             <Setter Property="ContentTemplate" Value="{StaticResource NavLabel}" />
@@ -69,7 +88,8 @@
                         </Button>
                     </StackPanel>
                     <StackPanel Grid.Row="1">
-                        <Button CommandParameter="Settings" Content="设置" Tag="&#xE713;">
+                        <Button CommandParameter="Settings" Content="设置" Tag="&#xE713;"
+                                ContentTemplate="{StaticResource SettingsNavLabel}">
                             <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ShellNav}">
                                 <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="Settings">
                                     <Setter Property="Selector.IsSelected" Value="True" />

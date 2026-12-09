@@ -77,21 +77,26 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
             return new UpdateCheckResult(CurrentVersion, null, gitCode.ReleaseNotes, null);
 
         UpdateAssets? githubAssets = null;
+        string? githubReleaseNotes = null;
         string? githubWarning = null;
         try
         {
             var github = await GetGitHubCandidateAsync(gitCode.Version);
             if (github.Version == gitCode.Version)
+            {
                 githubAssets = github.Assets;
+                githubReleaseNotes = github.ReleaseNotes;
+            }
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
             githubWarning = $"GitHub 备用线路暂不可用：{error.Message}";
         }
 
+        var releaseNotes = gitCode.ReleaseNotes ?? githubReleaseNotes;
         var update = new AvailableUpdate(FormatVersion(gitCode.Version), gitCode.Assets, githubAssets,
-            githubAssets?.Full.Url ?? GetGitHubPackageUrl(gitCode.Version), gitCode.ReleaseNotes);
-        return new UpdateCheckResult(CurrentVersion, update, gitCode.ReleaseNotes, githubWarning);
+            githubAssets?.Full.Url ?? GetGitHubPackageUrl(gitCode.Version), releaseNotes);
+        return new UpdateCheckResult(CurrentVersion, update, releaseNotes, githubWarning);
     }
 
     public async Task<DownloadedUpdate> DownloadAsync(
@@ -476,7 +481,28 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
             return null;
 
         var notes = body.Trim();
-        return notes.Length <= 12_000 ? notes : notes[..12_000];
+        if (notes.Length > 12_000)
+            notes = notes[..12_000];
+
+        return string.Join(Environment.NewLine, notes
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Split('\n')
+            .Select(FormatReleaseNoteLine));
+    }
+
+    private static string FormatReleaseNoteLine(string line)
+    {
+        var content = line.TrimStart();
+        var headingLength = content.TakeWhile(character => character == '#').Count();
+        if (headingLength > 0 && headingLength < content.Length &&
+            char.IsWhiteSpace(content[headingLength]))
+            return content[(headingLength + 1)..];
+
+        if (content.StartsWith("- ", StringComparison.Ordinal) ||
+            content.StartsWith("* ", StringComparison.Ordinal))
+            return $"• {content[2..]}";
+
+        return line;
     }
 
     private static void AddArgument(ProcessStartInfo startInfo, string name, string value)

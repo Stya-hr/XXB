@@ -19,12 +19,14 @@
             <TextBlock Text="有新版本可用。选择下载线路开始更新，或者稍后再处理。"
                        TextWrapping="Wrap" Margin="0,5,0,0" />
         </StackPanel>
-        <Border Grid.Row="1" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,1"
-                Padding="0,10" Margin="0,0,0,14">
-            <ScrollViewer MaxHeight="180" VerticalScrollBarVisibility="Auto">
-                <TextBlock x:Name="ReleaseNotesText" TextWrapping="Wrap" />
-            </ScrollViewer>
-        </Border>
+        <StackPanel Grid.Row="1" Margin="0,0,0,14">
+            <TextBlock Text="本次更新内容" FontWeight="SemiBold" Margin="0,0,0,6" />
+            <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,1" Padding="0,10">
+                <ScrollViewer MaxHeight="180" VerticalScrollBarVisibility="Auto">
+                    <TextBlock x:Name="ReleaseNotesText" TextWrapping="Wrap" />
+                </ScrollViewer>
+            </Border>
+        </StackPanel>
         <StackPanel Grid.Row="2">
             <TextBlock Text="下载并安装" FontWeight="SemiBold" Margin="0,0,0,8" />
             <WrapPanel>
