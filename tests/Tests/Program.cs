@@ -941,21 +941,52 @@ internal static partial class Program
             ForwardClear = false
         };
         leftPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Left });
-        // 前 3 帧确认海岸方向，之后连续 3 帧算不出可走线路才判卡住并后退。
         var blockedIdle = Enumerable.Range(0, 4)
             .Select(index => leftPatrol.Update(blockedLeft, TimeSpan.FromSeconds(index * .1), false))
             .ToArray();
-        var blockedBack = leftPatrol.Update(blockedLeft, TimeSpan.FromSeconds(.4), false);
-        Check(blockedIdle.All(decision => decision.Keys == MovementKeys.None && !decision.Stop) &&
-            blockedBack is { Keys: MovementKeys.Back, Stop: false, StuckRecovery: true },
-            "do not substitute the right-side route when the selected left route is blocked, back out instead");
-        // 光流确认人物推着不动时，按绕码头那套节奏先退出来，再往前顶。
+        Check(blockedIdle.All(decision => decision.Keys == MovementKeys.None && !decision.Stop),
+            "do not substitute the right-side route when the selected left route is blocked");
+        // 光流报卡住不再触发后退；照常按岸线走。
         var stuck = sample with { Motion = CoastlineMotionState.Stuck };
-        var stuckBack = patrol.Update(stuck, TimeSpan.FromSeconds(.4), false);
-        var stuckForward = patrol.Update(stuck, TimeSpan.FromSeconds(1.7), false);
-        Check(stuckBack is { Keys: MovementKeys.Back, Stop: false, StuckRecovery: true } &&
-            stuckForward is { Keys: MovementKeys.Forward, Stop: false, StuckRecovery: true },
-            "back out and walk forward again when optical flow reports the character is stuck");
+        var stuckKeep = patrol.Update(stuck, TimeSpan.FromSeconds(.4), false);
+        Check(stuckKeep is { Keys: MovementKeys.Right, Stop: false, FromMemory: false },
+            "optically stuck no longer retreats, the patrol keeps following the shore");
+
+        // 记忆：短时丢检沿用上一帧观测继续走，超过窗口才回落"寻找海岸"。
+        var memory = new CoastlinePatrol(options with { MemoryMilliseconds = 2500 });
+        memory.Update(sample, TimeSpan.Zero, false);
+        memory.Update(sample, TimeSpan.FromSeconds(.1), false);
+        var memoryWalk = memory.Update(sample, TimeSpan.FromSeconds(.2), false);
+        var memoryHold = memory.Update(lost, TimeSpan.FromSeconds(1), false);
+        var memoryHoldLate = memory.Update(lost, TimeSpan.FromSeconds(2.6), false);
+        var memoryExpired = memory.Update(lost, TimeSpan.FromSeconds(3), false);
+        Check(memoryWalk.Keys == MovementKeys.Right &&
+            memoryHold is { Keys: MovementKeys.Right, FromMemory: true } &&
+            memoryHold.Phase.Contains("记忆") && memoryHoldLate.FromMemory &&
+            memoryExpired.Phase == "寻找海岸" && !memoryExpired.FromMemory,
+            "remember the last observation for the memory window, then fall back to scanning");
+
+        // 方向确认过、但这一帧四个方向都不可走：记忆窗口内沿用上一次按键，过期才停手。
+        var idlePatrol = new CoastlinePatrol(options with { MemoryMilliseconds = 2500 });
+        idlePatrol.Update(sample, TimeSpan.Zero, false);
+        idlePatrol.Update(sample, TimeSpan.FromSeconds(.1), false);
+        var idleWalk = idlePatrol.Update(sample, TimeSpan.FromSeconds(.2), false);
+        var noRoute = sample with { RightClear = false, BackClear = false, ForwardClear = false, BackRightClear = false, ForwardRightClear = false };
+        var idleHold = idlePatrol.Update(noRoute, TimeSpan.FromSeconds(.6), false);
+        var idleExpired = idlePatrol.Update(noRoute, TimeSpan.FromSeconds(3.2), false);
+        Check(idleWalk.Keys == MovementKeys.Right &&
+            idleHold is { Keys: MovementKeys.Right, FromMemory: true } &&
+            idleExpired.Keys == MovementKeys.None && !idleExpired.FromMemory,
+            "reuse the last movement keys while the route is briefly unreadable");
+
+        // 暂停巡线要连记忆一起清掉。
+        var resetMemory = new CoastlinePatrol(options);
+        resetMemory.Update(sample, TimeSpan.Zero, false);
+        resetMemory.Update(sample, TimeSpan.FromSeconds(.1), false);
+        resetMemory.Update(sample, TimeSpan.FromSeconds(.2), false);
+        resetMemory.ResetNavigation();
+        Check(resetMemory.Update(lost, TimeSpan.FromSeconds(.3), false).Phase == "寻找海岸",
+            "reset navigation drops the remembered observation");
 
         var dock = sample with { DockInLane = true };
         patrol = new CoastlinePatrol(options);
@@ -1026,42 +1057,8 @@ internal static partial class Program
         Check(sweepWide.Phase == "扫描海岸" && !sweepWide.Stop &&
             Math.Abs(sweepWide.Turn) > Math.Abs(sweepStart.Turn),
             "the sweep widens as it approaches the end of its window");
-        var sweepGiveUp = search.Update(lost, TimeSpan.FromSeconds(6.2), false);
-        Check(sweepGiveUp is { Keys: MovementKeys.Back, Stop: false, StuckRecovery: true },
-            "back out instead of stopping when both the hold and the sweep fail to find the coastline");
-        var recoverBack = search.Update(lost, TimeSpan.FromSeconds(6.6), false);
-        var recoverForward = search.Update(lost, TimeSpan.FromSeconds(7.6), false);
-        var recoverSeen = search.Update(sample, TimeSpan.FromSeconds(8), false);
-        Check(recoverBack.Keys == MovementKeys.Back && recoverForward is
-                { Keys: MovementKeys.Forward, StuckRecovery: true } &&
-            recoverSeen.Phase.StartsWith("卡住脱困：找到海岸") && !recoverSeen.Stop,
-            "walk forward until the coastline reappears, then hand control back to patrol");
-        // 脱困要能收手：连续 RecoverAttempts 次都回不到海岸才停车。
-        var givingUp = new CoastlinePatrol(options with { RecoverAttempts = 1, RecoverBack = .2, RecoverForward = .5 });
-        givingUp.Update(lost, TimeSpan.Zero, false);
-        var giveBack = givingUp.Update(lost, TimeSpan.FromSeconds(6.2), false);
-        var giveForward = givingUp.Update(lost, TimeSpan.FromSeconds(6.6), false);
-        var giveUp = givingUp.Update(lost, TimeSpan.FromSeconds(7), false);
-        Check(giveBack.Keys == MovementKeys.Back && giveForward.Keys == MovementKeys.Forward &&
-            giveUp is { Stop: true, StuckRecovery: true },
-            "stop patrolling only after the configured recovery attempts fail");
-        // 脱困途中前方出现码头：把主动权交回码头绕行，不叠加脱困按键。
-        var dockInterrupt = new CoastlinePatrol(options);
-        dockInterrupt.Update(sample, TimeSpan.Zero, false);
-        dockInterrupt.Update(sample, TimeSpan.FromSeconds(.1), false);
-        var interruptBack = dockInterrupt.Update(stuck, TimeSpan.FromSeconds(.2), false);
-        var dockTakesOver = dockInterrupt.Update(sample with { DockInLane = true }, TimeSpan.FromSeconds(.4), false);
-        Check(interruptBack.Keys == MovementKeys.Back &&
-            dockTakesOver is { DockDetour: true, StuckRecovery: false },
-            "hand over to the dock bypass when a dock appears during recovery");
-        // 暂停巡线（ResetNavigation）要连脱困状态一起清掉。
-        var resetRecovery = new CoastlinePatrol(options);
-        resetRecovery.Update(sample, TimeSpan.Zero, false);
-        resetRecovery.Update(sample, TimeSpan.FromSeconds(.1), false);
-        resetRecovery.Update(stuck, TimeSpan.FromSeconds(.2), false);
-        resetRecovery.ResetNavigation();
-        Check(resetRecovery.Update(sample, TimeSpan.FromSeconds(.3), false).Keys == MovementKeys.None,
-            "reset navigation drops a pending recovery");
+        Check(search.Update(lost, TimeSpan.FromSeconds(6.2), false) is { Stop: true, Phase: "扫描海岸" },
+            "stop patrolling only after both the hold and the sweep fail");
         var seaPatrol = new CoastlinePatrol(options with { AllowSeaOnlyNavigation = true });
         seaPatrol.Update(seaOnly, TimeSpan.Zero, false);
         seaPatrol.Update(seaOnly, TimeSpan.FromSeconds(.1), false);
@@ -1077,17 +1074,13 @@ internal static partial class Program
         Check(seaPatrol.Update(seaOnly, TimeSpan.FromSeconds(.2), false).Keys == MovementKeys.Left,
             "navigate left along a confirmed sea-only coastline");
         seaPatrol = new CoastlinePatrol(options with { AllowSeaOnlyNavigation = true });
-        // 同样是「确认方向 3 帧 + 连续 3 帧无路可走」之后才后退。
-        var unsafeIdle = Enumerable.Range(0, 4)
-            .Select(index => seaPatrol.Update(unsafeSeaOnly, TimeSpan.FromSeconds(index * .1), false))
-            .ToArray();
-        var unsafeBack = seaPatrol.Update(unsafeSeaOnly, TimeSpan.FromSeconds(.4), false);
-        Check(unsafeIdle.All(decision => decision.Keys == MovementKeys.None && !decision.Stop) &&
-            unsafeBack is { Keys: MovementKeys.Back, Stop: false, StuckRecovery: true },
-            "do not walk an unsafe sea-only path, and back out instead of standing still");
+        seaPatrol.Update(unsafeSeaOnly, TimeSpan.Zero, false);
+        seaPatrol.Update(unsafeSeaOnly, TimeSpan.FromSeconds(.1), false);
+        Check(seaPatrol.Update(unsafeSeaOnly, TimeSpan.FromSeconds(.2), false).Keys == MovementKeys.None,
+            "do not move when the sea-only path is unsafe");
         // 游戏内叠加的状态文本
         var overlayPreview = new FishingPreviewFrame(new CapturedFrame(1, 4, 4, new byte[64]), default, null, null,
-            .5, 260, 0, null, new CoastlineDecision(MovementKeys.Back, 0, "卡住脱困：后退") { StuckRecovery = true });
+            .5, 260, 0, null, new CoastlineDecision(MovementKeys.Right, 0, "沿海岸巡逻（记忆）") { FromMemory = true });
         Check(OverlayWindow.DescribeKeys(MovementKeys.None) == "—" &&
             OverlayWindow.DescribeKeys(MovementKeys.Back) == "S" &&
             OverlayWindow.DescribeKeys(MovementKeys.Forward | MovementKeys.Right) == "W+D" &&
@@ -1095,9 +1088,9 @@ internal static partial class Program
             "overlay key chips describe the pressed movement keys");
         Check(OverlayWindow.Describe(null) == "等待钓鱼数据" &&
             OverlayWindow.Describe(overlayPreview) is var overlayText &&
-            overlayText.Contains("卡住脱困：后退") && overlayText.Contains("[脱困]") &&
-            overlayText.Contains("按键 S"),
-            "overlay status text shows the current phase, recovery flag and keys");
+            overlayText.Contains("沿海岸巡逻（记忆）") && overlayText.Contains("[记忆]") &&
+            overlayText.Contains("按键 D"),
+            "overlay status text shows the current phase, memory flag and keys");
         Console.WriteLine("PASS coastline geometry, directional movement, dock bypass and stuck recovery replay");
     }
 

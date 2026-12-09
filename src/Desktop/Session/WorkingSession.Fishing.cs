@@ -389,8 +389,8 @@ internal sealed partial class WorkingSession
                         if (decision.Phase != lastCoastPhase)
                         {
                             lastCoastPhase = decision.Phase;
-                            // 只在换向、脱困或进入"找海岸/扫描海岸"时回报，避免绕码头阶段刷屏。
-                            if (decision.DirectionChanged || decision.StuckRecovery ||
+                            // 只在换向、记忆保持或进入"找海岸/扫描海岸"时回报，避免绕码头阶段刷屏。
+                            if (decision.DirectionChanged || decision.FromMemory ||
                                 decision.Phase is "寻找海岸" or "扫描海岸")
                                 Log(LogLevel.Normal, "钓鱼", decision.Phase);
                         }
@@ -419,9 +419,9 @@ internal sealed partial class WorkingSession
                         previousCoastAction = default;
                         searchCooldown = now + TimeSpan.FromSeconds(30);
                     }
-                    // 只在真的在按方向键巡路时奔跑：站着确认海岸、绕码头、卡住脱困、停手看鱼都不按。
+                    // 只在真的在按方向键巡路时奔跑：站着确认海岸、绕码头、停手看鱼都不按。
                     SetSprint(options.Sprint && !decision.Stop && decision.Keys != MovementKeys.None &&
-                        !decision.DockDetour && !decision.StuckRecovery, frame, snapshot);
+                        !decision.DockDetour, frame, snapshot);
                     SetPhase(ModuleId.Fishing, decision.Phase);
                 }
                 else if (patrol is not null || coastPatrolActive)

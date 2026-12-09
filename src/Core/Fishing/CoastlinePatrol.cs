@@ -6,8 +6,7 @@ public enum CoastlineDirection { Left = 0, Right = 1, Auto = 2 }
 public sealed record CoastlineOptions(string Model = "", int Confidence = 35, int MaskThreshold = 50,
     int TargetX = 50, int ShoreGap = 120, double DockBack = 1.5, double DockRight = 3, double DockForward = 3,
     double DockCooldown = 3, int DockConfirm = 3, int TurnSpeed = 1000, int MinimumTurnSpeed = 1500,
-    bool AllowSeaOnlyNavigation = false, int StuckConfirm = 3, double RecoverBack = 1.2, double RecoverForward = 3,
-    int RecoverAttempts = 3)
+    bool AllowSeaOnlyNavigation = false, int MemoryMilliseconds = 2500)
 {
     public CoastlineDirection Direction { get; init; } = CoastlineDirection.Right;
 }
@@ -271,8 +270,8 @@ public readonly record struct CoastlineDecision(MovementKeys Keys, int Turn, str
     public bool DirectionChanged { get; init; }
     /// <summary>绕行码头流程（后退 / 侧移 / 前进 / 等待），这段不按 Shift 奔跑。</summary>
     public bool DockDetour { get; init; }
-    /// <summary>卡住脱困流程（后退 / 前进找岸），这段不按 Shift 奔跑。</summary>
-    public bool StuckRecovery { get; init; }
+    /// <summary>这一拍是沿用记忆里的观测/按键（短时丢检），不是新识别出来的。</summary>
+    public bool FromMemory { get; init; }
 }
 public enum CoastlineMotionState { Unknown, Moving, Stuck }
 
@@ -296,15 +295,14 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
     private const double CoastScanMaxRatio = 2.0;
     private readonly Queue<(TimeSpan Time, bool Hit)> autoReverseSamples = [];
     private TimeSpan? dockSince;
-    private TimeSpan? recoverSince;
     private TimeSpan? unresolvedSince;
     private TimeSpan? previousUpdate;
     private TimeSpan autoReverseCooldownUntil;
     private string? unresolvedPhase;
-    private string recoverReason = "";
-    private int recoverAttempts;
-    private int idleFrames;
-    private bool recoverSeekingShore;
+    private CoastlineObservation? remembered;
+    private TimeSpan rememberedAt;
+    private MovementKeys rememberedMove;
+    private TimeSpan rememberedMoveAt;
     private CoastlineDirection activeDirection = options.Direction == CoastlineDirection.Auto
         ? CoastlineDirection.Left
         : options.Direction;
@@ -323,11 +321,8 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         unresolvedSince = null;
         previousUpdate = null;
         unresolvedPhase = null;
-        recoverSince = null;
-        recoverReason = "";
-        recoverSeekingShore = false;
-        recoverAttempts = 0;
-        idleFrames = 0;
+        remembered = null;
+        rememberedMove = MovementKeys.None;
         dockHits = ready = 0;
         turnDirection = -1;
         steering = false;
@@ -338,16 +333,14 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
     {
         var interval = previousUpdate is { } previousTime ? (now - previousTime).TotalSeconds : .05;
         previousUpdate = now;
-        // 脱困优先：后退 / 前进找岸期间不做转向、不参与换向与码头绕行；
-        // 前方出现码头时把主动权交回码头绕行流程。
-        if (recoverSince is { } recovering)
+        var memory = TimeSpan.FromMilliseconds(Math.Clamp(options.MemoryMilliseconds, 200, 5000));
+        // 记忆：短时丢检（模型这一帧没认出岸线）先沿用上一次完整观测，
+        // 记忆窗口内继续按原方向走，超过窗口才回落"寻找/扫描海岸"。
+        var fromMemory = false;
+        if (sample.Heading is null && remembered is { } seen && now - rememberedAt <= memory)
         {
-            if (!sample.DockInLane && !sample.LeftDockInLane)
-                return ContinueRecovery(recovering, sample, now);
-
-            recoverSince = null;
-            recoverSeekingShore = false;
-            idleFrames = 0;
+            sample = seen;
+            fromMemory = true;
         }
 
         var autoReverseTriggered = options.Direction == CoastlineDirection.Auto &&
@@ -418,19 +411,22 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             };
         }
         dockHits = 0;
-        // 人物推着不动（光流确认 2.5s 位移 <4px）或连续几帧算不出任何可走方向，都按卡住处理：
-        // 先退出来，再往前顶，和绕码头一样不奔跑。
-        if (stuck)
-            return BeginRecovery(now, seekingShore: false, "人物卡住");
         if (sample.Heading is not { } observed)
         {
             ready = 0;
             heading = null;
             steering = false;
+            remembered = null;
+            rememberedMove = MovementKeys.None;
             return ScanForCoast();
         }
         // 看到海岸线就清零"找海岸"计时，避免短暂丢失后又立刻判失败。
         unresolvedSince = null;
+        if (!fromMemory)
+        {
+            remembered = sample;
+            rememberedAt = now;
+        }
 
         // TargetX 是“向右巡线”时的目标值。向左巡线时海岸线斜率符号相反，
         // 取补数（43 ↔ 57）才能让两个方向的贴海角度对称，否则一边贴海、一边爬岸。
@@ -477,16 +473,26 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         unresolvedSince = null;
         if (move == MovementKeys.None)
         {
-            // 方向对、也确认过了，却没有任何一条可走线路：这就是无提示的"原地卡住"。
-            if (!safeMode && ++idleFrames >= Math.Max(1, options.StuckConfirm))
-                return BeginRecovery(now, seekingShore: false, "无可走方向");
+            // 方向确认过，却没有任何一条可走线路（模型这一帧把脚下全判成水/码头）：
+            // 记忆窗口内继续按上一次的按键走，避免卡一下就把人停住。
+            if (!safeMode && rememberedMove != MovementKeys.None && now - rememberedMoveAt <= memory)
+            {
+                return new(rememberedMove, correction, "沿海岸巡逻（记忆）") { FromMemory = true };
+            }
 
-            return new(MovementKeys.None, correction, "沿海岸巡逻");
+            return new(MovementKeys.None, correction, fromMemory ? "沿海岸巡逻（记忆）" : "沿海岸巡逻")
+            {
+                FromMemory = fromMemory
+            };
         }
 
-        idleFrames = 0;
-        recoverAttempts = 0;
-        return new(move, correction, "沿海岸巡逻");
+        if (!fromMemory)
+        {
+            rememberedMove = move;
+            rememberedMoveAt = now;
+        }
+
+        return new(move, correction, fromMemory ? "沿海岸巡逻（记忆）" : "沿海岸巡逻") { FromMemory = fromMemory };
 
         int Turn(double fraction)
         {
@@ -519,11 +525,10 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
 
             unresolvedPhase = "扫描海岸";
             var scanElapsed = elapsed - CoastScanHold;
-            // 找 + 扫都看不到海岸：先脱困（后退再往前顶），而不是原地停线。
             if (scanElapsed >= CoastScanDuration)
                 return safeMode
                     ? new(MovementKeys.None, 0, "扫描海岸")
-                    : BeginRecovery(now, seekingShore: true, "找不到海岸");
+                    : new(MovementKeys.None, 0, "扫描海岸", Stop: true);
 
             // 每 CoastScanFlipMilliseconds 换一次方向，幅度从 CoastScanStartRatio 线性涨到 CoastScanMaxRatio。
             var progress = Math.Clamp(scanElapsed.TotalMilliseconds / CoastScanDuration.TotalMilliseconds, 0, 1);
@@ -535,61 +540,6 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         }
     }
 
-    /// <summary>
-    /// 卡住脱困：和绕码头一样是固定节奏，先按 S 退出一段，再按 W 往前顶；
-    /// 因看不到海岸而脱困时，一旦重新看到海岸立刻收手。
-    /// </summary>
-    private CoastlineDecision BeginRecovery(TimeSpan now, bool seekingShore, string reason)
-    {
-        recoverSince = now;
-        recoverSeekingShore = seekingShore;
-        recoverReason = reason;
-        idleFrames = 0;
-        dockSince = null;
-        dockHits = ready = 0;
-        steering = false;
-        heading = null;
-        unresolvedSince = null;
-        unresolvedPhase = null;
-        return new(MovementKeys.Back, 0, $"卡住脱困：后退（{reason}）") { StuckRecovery = true };
-    }
-
-    private CoastlineDecision ContinueRecovery(TimeSpan started, in CoastlineObservation sample, TimeSpan now)
-    {
-        var backSeconds = Math.Clamp(options.RecoverBack, 0, 10);
-        var forwardSeconds = Math.Clamp(options.RecoverForward, .5, 15);
-        var elapsed = (now - started).TotalSeconds;
-        if (elapsed < backSeconds)
-            return new(MovementKeys.Back, 0, $"卡住脱困：后退（{recoverReason}）") { StuckRecovery = true };
-
-        if (recoverSeekingShore && sample.Heading.HasValue)
-            return EndRecovery($"卡住脱困：找到海岸（{recoverReason}）", found: true);
-
-        if (elapsed - backSeconds >= forwardSeconds)
-        {
-            var giveUp = ++recoverAttempts >= Math.Max(1, options.RecoverAttempts);
-            return EndRecovery(giveUp ? "卡住脱困失败：停止巡线" : $"卡住脱困：恢复巡线（{recoverReason}）",
-                found: false, stop: giveUp);
-        }
-
-        return new(MovementKeys.Forward, 0,
-            recoverSeekingShore ? "卡住脱困：前进找岸" : "卡住脱困：前进") { StuckRecovery = true };
-    }
-
-    private CoastlineDecision EndRecovery(string phase, bool found, bool stop = false)
-    {
-        recoverSince = null;
-        recoverSeekingShore = false;
-        idleFrames = 0;
-        dockHits = ready = 0;
-        steering = false;
-        heading = null;
-        unresolvedSince = null;
-        unresolvedPhase = null;
-        if (found)
-            recoverAttempts = 0;
-        return new(MovementKeys.None, 0, phase, Stop: stop) { StuckRecovery = true };
-    }
 
     private bool ObserveAutoReverseSignal(bool hit, TimeSpan now)
     {
