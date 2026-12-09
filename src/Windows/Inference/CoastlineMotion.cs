@@ -16,9 +16,13 @@ public sealed class CoastlineMotion : IDisposable
     public CoastlineMotionState Observe(CapturedFrame frame, byte[] masks, int width, int height, int feetX, int feetY,
         TimeSpan now, CoastlineDecision previousAction, CoastlineObservation observation = default)
     {
+        if (!CaptureCoordinateMapper.TryGetClientArea(frame, out var clientArea))
+            return CoastlineMotionState.Unknown;
+
         using var bgra = CapturedFrameMat.Create(frame);
+        using var client = new Mat(bgra, new Rect(clientArea.X, clientArea.Y, clientArea.Width, clientArea.Height));
         using var small = new Mat();
-        Cv2.Resize(bgra, small, new Size(width, height), interpolation: InterpolationFlags.Area);
+        Cv2.Resize(client, small, new Size(width, height), interpolation: InterpolationFlags.Area);
         using var gray = new Mat();
         Cv2.CvtColor(small, gray, ColorConversionCodes.BGRA2GRAY);
 

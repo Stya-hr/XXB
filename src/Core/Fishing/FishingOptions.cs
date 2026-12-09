@@ -9,6 +9,8 @@ public sealed record FishingOptions
     public const int DefaultBiteCaptureIntervalMilliseconds = 20;
     public const int DefaultFishSchoolMinimumCount = 3;
     public const int DefaultFishSchoolCenterDistancePixels = 150;
+    /// <summary>水漂检测框边缘到鱼框的到位距离（px）。</summary>
+    public const int DefaultCastArrival = 30;
 
     public int LeftStart { get; init; } = 20;
     public int LeftEnd { get; init; } = 40;
@@ -42,8 +44,8 @@ public sealed record FishingOptions
     public bool Stamina { get; init; } = true;
 }
 
-public sealed record CastMotionOptions(int DragSpeed = 1400, int Arrival = 50, int HoldMilliseconds = 300,
-    bool ClosedLoop = true);
+public sealed record CastMotionOptions(int DragSpeed = 1400, int Arrival = FishingOptions.DefaultCastArrival,
+    int HoldMilliseconds = 300, bool ClosedLoop = true);
 
 public sealed record FindFishOptions(int WaitSeconds = 0, int OverlapThreshold = 45, int TurnSpeed = 1400)
 {

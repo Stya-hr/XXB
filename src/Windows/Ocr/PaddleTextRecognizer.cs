@@ -32,11 +32,16 @@ public sealed class PaddleTextRecognizer : IDisposable
         if (maxDetectionDimension < 32)
             throw new ArgumentOutOfRangeException(nameof(maxDetectionDimension));
 
-        var (x, y, width, height) = area.Normalize();
+        area = area.Normalize();
+        var (width, height) = (area.Width, area.Height);
+        if (!CaptureCoordinateMapper.TryMapReferenceRegionToFrame(frame, area, frame.Width, frame.Height,
+                out var bounds))
+            return "";
+
         using var bgra = CapturedFrameMat.Create(frame);
-        using var normalized = new Mat();
-        Cv2.Resize(bgra, normalized, new Size(WindowRegion.ReferenceWidth, WindowRegion.ReferenceHeight));
-        using var region = new Mat(normalized, new Rect(x, y, width, height));
+        using var mappedRegion = new Mat(bgra, new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height));
+        using var region = new Mat();
+        Cv2.Resize(mappedRegion, region, new Size(width, height));
         using var bgr = new Mat();
         Cv2.CvtColor(region, bgr, ColorConversionCodes.BGRA2BGR);
         using var enlarged = new Mat();

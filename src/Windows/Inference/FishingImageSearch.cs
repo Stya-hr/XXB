@@ -224,17 +224,32 @@ internal sealed class FishingImageSearch : IDisposable
 
     internal static Rect SearchBounds(WindowRegion region, int frameWidth, int frameHeight)
     {
-        region = region.Normalize();
-        var left = (int)((long)region.X * frameWidth / WindowRegion.ReferenceWidth);
-        var top = (int)((long)region.Y * frameHeight / WindowRegion.ReferenceHeight);
-        var right = (int)(((long)region.Right * frameWidth + WindowRegion.ReferenceWidth - 1) / WindowRegion.ReferenceWidth);
-        var bottom = (int)(((long)region.Bottom * frameHeight + WindowRegion.ReferenceHeight - 1) / WindowRegion.ReferenceHeight);
-        return new(left, top, right - left, bottom - top);
+        if (!CaptureCoordinateMapper.TryMapReferenceRegionToFrame(
+                new FrameBounds(0, 0, frameWidth, frameHeight), frameWidth, frameHeight,
+                region, frameWidth, frameHeight, out var bounds))
+            return new(0, 0, 0, 0);
+        return new(bounds.X, bounds.Y, bounds.Width, bounds.Height);
     }
 
-    public ImageSearchHit? Find(Mat frame, WindowRegion referenceRegion)
+    internal static Rect SearchBounds(WindowRegion region, int targetWidth, int targetHeight,
+        CapturedFrame coordinateFrame)
     {
-        var bounds = SearchBounds(referenceRegion, frame.Width, frame.Height);
+        if (!CaptureCoordinateMapper.TryMapReferenceRegionToFrame(coordinateFrame, region,
+                targetWidth, targetHeight, out var bounds))
+            return new(0, 0, 0, 0);
+        return new(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+    }
+
+    public ImageSearchHit? Find(Mat frame, WindowRegion referenceRegion, CapturedFrame? coordinateFrame = null)
+    {
+        Rect bounds;
+        if (coordinateFrame is null)
+            bounds = SearchBounds(referenceRegion, frame.Width, frame.Height);
+        else if (CaptureCoordinateMapper.TryMapReferenceRegionToFrame(coordinateFrame, referenceRegion,
+                     frame.Width, frame.Height, out var mapped))
+            bounds = new(mapped.X, mapped.Y, mapped.Width, mapped.Height);
+        else
+            return null;
         if (frame.Empty() || bounds.Width <= 0 || bounds.Height <= 0)
             return null;
 

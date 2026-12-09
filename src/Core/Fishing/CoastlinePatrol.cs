@@ -284,11 +284,13 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
     /// <summary>找不到海岸线时先原地小幅转向的时长。</summary>
     private static readonly TimeSpan CoastScanHold = TimeSpan.FromSeconds(4);
     /// <summary>原地找过之后左右扫描的时长；仍无海岸线才停止巡线。</summary>
-    private static readonly TimeSpan CoastScanDuration = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan CoastScanDuration = TimeSpan.FromSeconds(2);
     /// <summary>扫描时左右换向的周期（ms）。</summary>
     private const int CoastScanFlipMilliseconds = 500;
-    /// <summary>扫描幅度上限（相对 TurnSpeed 的倍数），随扫描进度从 .30 线性增长到此值。</summary>
-    private const double CoastScanMaxRatio = 1.5;
+    /// <summary>扫描起始幅度（相对 TurnSpeed 的倍数）。</summary>
+    private const double CoastScanStartRatio = .40;
+    /// <summary>扫描幅度上限（相对 TurnSpeed 的倍数），随扫描进度线性增长到此值。</summary>
+    private const double CoastScanMaxRatio = 2.0;
     private readonly Queue<(TimeSpan Time, bool Hit)> autoReverseSamples = [];
     private TimeSpan? dockSince;
     private TimeSpan? unresolvedSince;
@@ -468,7 +470,7 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             if (elapsed < CoastScanHold)
             {
                 unresolvedPhase = "寻找海岸";
-                return new(MovementKeys.None, Turn(.30), "寻找海岸");
+                return new(MovementKeys.None, Turn(CoastScanStartRatio), "寻找海岸");
             }
 
             unresolvedPhase = "扫描海岸";
@@ -478,11 +480,13 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
                     ? new(MovementKeys.None, 0, "扫描海岸")
                     : new(MovementKeys.None, 0, "扫描海岸", Stop: true);
 
-            // 每 CoastScanFlipMilliseconds 换一次方向，幅度从 .30 线性涨到 CoastScanMaxRatio。
+            // 每 CoastScanFlipMilliseconds 换一次方向，幅度从 CoastScanStartRatio 线性涨到 CoastScanMaxRatio。
             var progress = Math.Clamp(scanElapsed.TotalMilliseconds / CoastScanDuration.TotalMilliseconds, 0, 1);
             var flip = (long)(scanElapsed.TotalMilliseconds / CoastScanFlipMilliseconds);
             var direction = flip % 2 == 0 ? 1 : -1;
-            return new(MovementKeys.None, direction * Turn(.30 + (CoastScanMaxRatio - .30) * progress), "扫描海岸");
+            return new(MovementKeys.None,
+                direction * Turn(CoastScanStartRatio + (CoastScanMaxRatio - CoastScanStartRatio) * progress),
+                "扫描海岸");
         }
     }
 

@@ -14,6 +14,9 @@ namespace XXB.Windows.Capture;
 public sealed class WgcCapture : IWindowCapture, IDisposable
 {
     private static readonly TimeSpan NoFrameTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan EmptyFrameRetryDelay = TimeSpan.FromMilliseconds(33);
+    private static readonly TimeSpan PrintWindowFallbackThreshold = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan PrintWindowFallbackInterval = TimeSpan.FromMilliseconds(100);
     private const string CaptureSessionTypeName = "Windows.Graphics.Capture.GraphicsCaptureSession";
     private static string borderSuppressionStatus = "等待 WGC 会话启动";
 
@@ -51,6 +54,7 @@ public sealed class WgcCapture : IWindowCapture, IDisposable
     private Direct3D11CaptureFrame? pending;
     private long sessionStartedAt;
     private long lastFrameAt;
+    private long lastPrintWindowAttemptAt;
     private long frameArrivedCount;
     private long frameReceivedCount;
     private string? lastFrameError;
@@ -74,10 +78,10 @@ public sealed class WgcCapture : IWindowCapture, IDisposable
                 return new(null, "等待目标窗口");
             if (WindowFinder.IsMinimized(hwnd))
                 return new(null, "目标窗口已最小化");
-            if (!WindowFinder.TryGetClientSize(hwnd, out var width, out var height))
+            if (!WindowFinder.TryGetClientSize(hwnd, out _, out _))
                 return new(null, "目标窗口尺寸无效");
 
-            EnsureSession(hwnd, width, height);
+            EnsureSession(hwnd);
 
             Direct3D11CaptureFrame? frame;
             lock (gate)
@@ -87,7 +91,19 @@ public sealed class WgcCapture : IWindowCapture, IDisposable
             }
 
             if (frame is null)
-                return new(null, GetNoFrameReason());
+            {
+                var reason = GetNoFrameReason();
+                if (ShouldAttemptPrintWindowFallback())
+                {
+                    var fallback = windowEnumerator.Capture(target);
+                    if (fallback.Frame is { } fallbackFrame &&
+                        fallbackFrame.Window == hwnd &&
+                        PrintWindowCapture.MatchesClient(fallbackFrame))
+                        return fallback with { IsFallback = true };
+                }
+
+                return new CaptureResult(null, reason) { RetryDelay = EmptyFrameRetryDelay };
+            }
 
             using (frame)
             {
@@ -96,18 +112,35 @@ public sealed class WgcCapture : IWindowCapture, IDisposable
                     .AsTask()
                     .GetAwaiter()
                     .GetResult();
-                var frameWidth = bitmap.PixelWidth;
-                var frameHeight = bitmap.PixelHeight;
-                var pixels = GC.AllocateUninitializedArray<byte>(frameWidth * frameHeight * 4);
+                var contentSize = frame.ContentSize;
+                var frameWidth = Math.Min(bitmap.PixelWidth, contentSize.Width);
+                var frameHeight = Math.Min(bitmap.PixelHeight, contentSize.Height);
+                if (frameWidth <= 0 || frameHeight <= 0)
+                    return new(null, "WGC 返回的有效画面尺寸无效");
+                var contentExceedsSurface = contentSize.Width > bitmap.PixelWidth ||
+                                            contentSize.Height > bitmap.PixelHeight;
+
+                var pixels = GC.AllocateUninitializedArray<byte>(checked(frameWidth * frameHeight * 4));
                 using (var buffer = bitmap.LockBuffer(BitmapBufferAccessMode.Read))
                 using (var reference = buffer.CreateReference())
                 {
                     var access = reference.As<IMemoryBufferByteAccess>();
-                    CopyOut(access, pixels);
+                    var plane = buffer.GetPlaneDescription(0);
+                    CopyOut(access, pixels, frameWidth, frameHeight, plane.StartIndex, plane.Stride);
                 }
 
                 WindowFinder.GetProcessId(hwnd, out var processId);
-                return new(new CapturedFrame(++sequence, frameWidth, frameHeight, pixels, hwnd, processId), null);
+                var frameSequence = ++sequence;
+                var fullFrame = new CapturedFrame(frameSequence, frameWidth, frameHeight, pixels, hwnd, processId);
+                if (contentExceedsSurface)
+                    return new(fullFrame with { ClientAreaMappingFailed = true },
+                        "WGC 有效画面超出帧缓冲区，客户区坐标暂不可用");
+
+                if (!WindowGeometry.TryGetClientAreaInFrame(fullFrame, out var clientArea, out var mappingFailure))
+                    return new(fullFrame with { ClientAreaMappingFailed = true },
+                        $"无法确认 WGC 客户区坐标，已保留完整帧：{mappingFailure}");
+
+                return new(fullFrame with { ClientAreaInFrame = clientArea }, null);
             }
         }
         catch (Exception error)
@@ -121,20 +154,23 @@ public sealed class WgcCapture : IWindowCapture, IDisposable
         }
     }
 
-    private void EnsureSession(nint hwnd, int width, int height)
+    private void EnsureSession(nint hwnd)
     {
         lock (gate)
         {
             if (disposed)
                 throw new InvalidOperationException("WGC 截图器已释放");
 
-            if (item is not null && window == hwnd && size.Width == width && size.Height == height)
-                return;
-
             if (item is not null && window == hwnd && session is not null && pool is not null)
             {
-                size = new SizeInt32(width, height);
-                pool.Recreate(device!, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, size);
+                var itemSize = item.Size;
+                if (itemSize.Width <= 0 || itemSize.Height <= 0)
+                    throw new InvalidOperationException("WGC 捕获项尺寸无效");
+                if (size.Width != itemSize.Width || size.Height != itemSize.Height)
+                {
+                    size = itemSize;
+                    pool.Recreate(device!, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, size);
+                }
                 return;
             }
 
@@ -142,8 +178,9 @@ public sealed class WgcCapture : IWindowCapture, IDisposable
 
             device ??= CreateDevice();
             item = CreateItem(hwnd);
-            var itemSize = item.Size;
-            size = itemSize.Width > 0 && itemSize.Height > 0 ? itemSize : new SizeInt32(width, height);
+            size = item.Size;
+            if (size.Width <= 0 || size.Height <= 0)
+                throw new InvalidOperationException("WGC 捕获项尺寸无效");
             window = hwnd;
 
             pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device,
@@ -234,6 +271,23 @@ public sealed class WgcCapture : IWindowCapture, IDisposable
         }
     }
 
+    private bool ShouldAttemptPrintWindowFallback()
+    {
+        var referenceTime = Interlocked.Read(ref lastFrameAt);
+        if (referenceTime == 0)
+            referenceTime = Interlocked.Read(ref sessionStartedAt);
+        if (referenceTime == 0 || Stopwatch.GetElapsedTime(referenceTime) < PrintWindowFallbackThreshold)
+            return false;
+
+        var now = Stopwatch.GetTimestamp();
+        var lastAttempt = Interlocked.Read(ref lastPrintWindowAttemptAt);
+        if (lastAttempt != 0 && Stopwatch.GetElapsedTime(lastAttempt) < PrintWindowFallbackInterval)
+            return false;
+
+        Interlocked.Exchange(ref lastPrintWindowAttemptAt, now);
+        return true;
+    }
+
     private void PublishFrame(Direct3D11CaptureFramePool sender)
     {
         Interlocked.Increment(ref frameArrivedCount);
@@ -277,12 +331,24 @@ public sealed class WgcCapture : IWindowCapture, IDisposable
         DisposeResource(previous);
     }
 
-    private static unsafe void CopyOut(IMemoryBufferByteAccess access, byte[] destination)
+    private static unsafe void CopyOut(IMemoryBufferByteAccess access, byte[] destination, int width, int height,
+        int startIndex, int stride)
     {
         access.GetBuffer(out var source, out var capacity);
-        if (capacity < (uint)destination.Length)
+        var rowBytes = checked(width * 4);
+        if (startIndex < 0 || stride < rowBytes)
+            throw new InvalidOperationException("WGC 帧缓冲区行布局无效");
+        var requiredCapacity = (long)startIndex + (long)(height - 1) * stride + rowBytes;
+        if (requiredCapacity > capacity || destination.Length != checked(rowBytes * height))
             throw new InvalidOperationException("WGC 帧缓冲区小于图像尺寸");
-        new ReadOnlySpan<byte>(source, destination.Length).CopyTo(destination);
+
+        for (var row = 0; row < height; row++)
+        {
+            var sourceOffset = checked(startIndex + row * stride);
+            var destinationOffset = checked(row * rowBytes);
+            new ReadOnlySpan<byte>((byte*)source + sourceOffset, rowBytes)
+                .CopyTo(destination.AsSpan(destinationOffset, rowBytes));
+        }
     }
 
     private static IDirect3DDevice CreateDevice()
@@ -367,6 +433,7 @@ public sealed class WgcCapture : IWindowCapture, IDisposable
         size = default;
         Interlocked.Exchange(ref sessionStartedAt, 0);
         Interlocked.Exchange(ref lastFrameAt, 0);
+        Interlocked.Exchange(ref lastPrintWindowAttemptAt, 0);
         Interlocked.Exchange(ref frameArrivedCount, 0);
         Interlocked.Exchange(ref frameReceivedCount, 0);
         Volatile.Write(ref lastFrameError, null);

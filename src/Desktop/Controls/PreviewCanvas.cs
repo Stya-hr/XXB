@@ -48,6 +48,10 @@ public sealed class PreviewCanvas : FrameworkElement
     private Point? dragOrigin;
 
     internal CapturedFrame? DisplayedFrame => frame;
+    private Rect ClientImageBounds => bitmap is null || frame is null ||
+        !CaptureCoordinateMapper.TryGetClientArea(frame, out var clientArea)
+            ? Rect.Empty
+            : GetClientImageBounds(ImageBounds, frame.Width, frame.Height, clientArea);
     internal WindowRegion? SelectedRegion => selectedRegion;
     internal event EventHandler? RegionSelected;
 
@@ -73,6 +77,16 @@ public sealed class PreviewCanvas : FrameworkElement
             scale * width, scale * height);
     }
 
+    private static Rect GetClientImageBounds(Rect imageBounds, int frameWidth, int frameHeight, FrameBounds clientArea)
+    {
+        if (imageBounds.IsEmpty || frameWidth <= 0 || frameHeight <= 0)
+            return Rect.Empty;
+        var scaleX = imageBounds.Width / frameWidth;
+        var scaleY = imageBounds.Height / frameHeight;
+        return new(imageBounds.Left + clientArea.X * scaleX, imageBounds.Top + clientArea.Y * scaleY,
+            clientArea.Width * scaleX, clientArea.Height * scaleY);
+    }
+
     private static Point ToReference(Rect bounds, Point point) => new(
         Math.Clamp((point.X - bounds.Left) / bounds.Width, 0, 1) * WindowRegion.ReferenceWidth,
         Math.Clamp((point.Y - bounds.Top) / bounds.Height, 0, 1) * WindowRegion.ReferenceHeight);
@@ -88,7 +102,7 @@ public sealed class PreviewCanvas : FrameworkElement
 
     internal bool BeginDrag(Point point)
     {
-        var bounds = ImageBounds;
+        var bounds = ClientImageBounds;
         if (previousRegion is null || !bounds.Contains(point))
             return false;
         dragOrigin = ToReference(bounds, point);
@@ -98,7 +112,7 @@ public sealed class PreviewCanvas : FrameworkElement
 
     internal void MoveDrag(Point point)
     {
-        if (dragOrigin is not { } start || ImageBounds is not { IsEmpty: false } bounds)
+        if (dragOrigin is not { } start || ClientImageBounds is not { IsEmpty: false } bounds)
             return;
         var next = FromDrag(start, ToReference(bounds, point));
         if (dragRegion != next)
@@ -219,14 +233,21 @@ public sealed class PreviewCanvas : FrameworkElement
     {
         base.OnRender(drawing);
         var bounds = ImageBounds;
-        if (bitmap is null || bounds.IsEmpty || options is null || roi is not { } recognition)
+        if (bitmap is null || bounds.IsEmpty)
             return;
 
         drawing.DrawImage(bitmap, bounds);
+        if (options is null || roi is not { } recognition || frame is null ||
+            !CaptureCoordinateMapper.TryGetClientArea(frame, out var clientArea))
+            return;
+
         drawing.PushClip(new RectangleGeometry(bounds));
-        var scaleX = bounds.Width / WindowRegion.ReferenceWidth;
-        var scaleY = bounds.Height / WindowRegion.ReferenceHeight;
-        var transform = new MatrixTransform(scaleX, 0, 0, scaleY, bounds.Left, bounds.Top);
+        var frameScaleX = bounds.Width / frame.Width;
+        var frameScaleY = bounds.Height / frame.Height;
+        var scaleX = frameScaleX * clientArea.Width / WindowRegion.ReferenceWidth;
+        var scaleY = frameScaleY * clientArea.Height / WindowRegion.ReferenceHeight;
+        var transform = new MatrixTransform(scaleX, 0, 0, scaleY,
+            bounds.Left + clientArea.X * frameScaleX, bounds.Top + clientArea.Y * frameScaleY);
         List<(string Text, Brush Brush, Rect Bounds, bool IsPoint)>? labels = null;
         drawing.PushTransform(transform);
 

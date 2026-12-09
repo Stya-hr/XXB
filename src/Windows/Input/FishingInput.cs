@@ -40,11 +40,12 @@ public sealed class FishingInput
             if (backgroundWindow != 0 &&
                 (backgroundWindow != frame.Window || backgroundProcess != frame.ProcessId))
                 ReleaseMouse();
-            if (action.Kind == ActionKind.PressLeft && backgroundWindow == 0)
+            if (action.Kind == ActionKind.PressLeft && backgroundWindow == 0 &&
+                TryGetClientSize(frame.Window, out var clientWidth, out var clientHeight))
             {
                 var (x, y) = RegionCenterClientPoint(
                     new WindowRegion(0, 0, WindowRegion.ReferenceWidth, WindowRegion.ReferenceHeight),
-                    frame.Width, frame.Height);
+                    clientWidth, clientHeight);
                 var coordinates = PackClientCoordinates(x, y);
                 if (PostMessage(frame.Window, 0x0200, 0, coordinates) &&
                     PostMessage(frame.Window, 0x0201, 1, coordinates))
@@ -82,7 +83,9 @@ public sealed class FishingInput
         if (safeMode || !IsTarget(frame.Window, frame.ProcessId))
             return false;
 
-        var (x, y) = RegionCenterClientPoint(region, frame.Width, frame.Height);
+        if (!TryGetClientSize(frame.Window, out var clientWidth, out var clientHeight))
+            return false;
+        var (x, y) = RegionCenterClientPoint(region, clientWidth, clientHeight);
         var coordinates = (nint)((y << 16) | (x & 0xFFFF));
         if (!PostMessage(frame.Window, 0x0201, (nint)1, coordinates))
             return false;
@@ -97,7 +100,9 @@ public sealed class FishingInput
         if (safeMode || !IsTarget(frame.Window, frame.ProcessId) || !IsForeground(frame))
             return false;
 
-        var (x, y) = RegionCenterClientPoint(region, frame.Width, frame.Height);
+        if (!TryGetClientSize(frame.Window, out var clientWidth, out var clientHeight))
+            return false;
+        var (x, y) = RegionCenterClientPoint(region, clientWidth, clientHeight);
         var point = new NativePoint { X = x, Y = y };
         if (!ClientToScreen(frame.Window, ref point) || !SetCursorPos(point.X, point.Y) ||
             !IsForeground(frame))
@@ -109,19 +114,19 @@ public sealed class FishingInput
         finally { SendMouse(4); }
     }
 
-    internal static (int X, int Y) RegionCenterClientPoint(WindowRegion region, int frameWidth, int frameHeight)
+    internal static (int X, int Y) RegionCenterClientPoint(WindowRegion region, int clientWidth, int clientHeight)
     {
-        if (frameWidth <= 0)
-            throw new ArgumentOutOfRangeException(nameof(frameWidth));
-        if (frameHeight <= 0)
-            throw new ArgumentOutOfRangeException(nameof(frameHeight));
+        if (clientWidth <= 0)
+            throw new ArgumentOutOfRangeException(nameof(clientWidth));
+        if (clientHeight <= 0)
+            throw new ArgumentOutOfRangeException(nameof(clientHeight));
 
         region = region.Normalize();
         var referenceX = region.X + region.Width / 2;
         var referenceY = region.Y + region.Height / 2;
-        var x = (int)((long)referenceX * frameWidth / WindowRegion.ReferenceWidth);
-        var y = (int)((long)referenceY * frameHeight / WindowRegion.ReferenceHeight);
-        return (Math.Clamp(x, 0, frameWidth - 1), Math.Clamp(y, 0, frameHeight - 1));
+        var x = (int)((long)referenceX * clientWidth / WindowRegion.ReferenceWidth);
+        var y = (int)((long)referenceY * clientHeight / WindowRegion.ReferenceHeight);
+        return (Math.Clamp(x, 0, clientWidth - 1), Math.Clamp(y, 0, clientHeight - 1));
     }
 
     public void SetForward(CapturedFrame frame, bool enabled, bool safeMode) =>
@@ -206,6 +211,16 @@ public sealed class FishingInput
         handle != 0 && processId != 0 && IsWindow(handle) &&
         GetWindowThreadProcessId(handle, out var actual) != 0 && actual == processId;
 
+    private static bool TryGetClientSize(nint window, out int width, out int height)
+    {
+        width = height = 0;
+        if (!GetClientRect(window, out var rect))
+            return false;
+        width = rect.Right - rect.Left;
+        height = rect.Bottom - rect.Top;
+        return width > 0 && height > 0;
+    }
+
     private static bool SendMouse(uint flags, int x = 0, int y = 0) =>
         Send(new NativeInput { Payload = new InputUnion { Mouse = new MouseInput { X = x, Y = y, Flags = flags } } });
 
@@ -238,11 +253,15 @@ public sealed class FishingInput
     [StructLayout(LayoutKind.Sequential)]
     private struct NativePoint { public int X, Y; }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, NativeInput[] input, int size);
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref NativePoint point);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] private static extern bool IsWindow(nint handle);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(nint handle, out NativeRect rect);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint handle, out uint id);
     [DllImport("user32.dll", EntryPoint = "PostMessageW")] private static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);

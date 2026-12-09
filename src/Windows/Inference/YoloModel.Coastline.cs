@@ -13,6 +13,10 @@ public sealed partial class YoloModel
     public CoastlineObservation ObserveCoastline(CapturedFrame frame, WhiteLineOptions reference, CoastlineOptions options,
         CoastlineMotion? motion = null, TimeSpan now = default, CoastlineDecision previous = default, PatrolPreview? preview = null)
     {
+        if (!CaptureCoordinateMapper.TryGetClientArea(frame, out var clientArea))
+            return default;
+
+        const int gridWidth = 480, gridHeight = 270;
         var (data, width, height, scale, padX, padY) = Prepare(frame);
         var outputs = model.RunOutputs(data, height, width);
         if (outputs is not [var boxes, var prototypes] || boxes.Rank != 3 || prototypes.Rank != 4)
@@ -70,12 +74,19 @@ public sealed partial class YoloModel
                 w *= width;
                 h *= height;
             }
-            var left = endToEnd ? x : x - w / 2;
-            var top = endToEnd ? y : y - h / 2;
-            var right = endToEnd ? w : x + w / 2;
-            var bottom = endToEnd ? h : y + h / 2;
-            var box = new CoastBox(row, label, score, Math.Clamp(left, 0, width), Math.Clamp(top, 0, height),
-                Math.Clamp(right, 0, width), Math.Clamp(bottom, 0, height));
+            var left = (endToEnd ? x : x - w / 2) - padX;
+            var top = (endToEnd ? y : y - h / 2) - padY;
+            var right = (endToEnd ? w : x + w / 2) - padX;
+            var bottom = (endToEnd ? h : y + h / 2) - padY;
+            var referenceLeft = (left / scale - clientArea.X) * WindowRegion.ReferenceWidth / clientArea.Width;
+            var referenceTop = (top / scale - clientArea.Y) * WindowRegion.ReferenceHeight / clientArea.Height;
+            var referenceRight = (right / scale - clientArea.X) * WindowRegion.ReferenceWidth / clientArea.Width;
+            var referenceBottom = (bottom / scale - clientArea.Y) * WindowRegion.ReferenceHeight / clientArea.Height;
+            var box = new CoastBox(row, label, score,
+                (float)Math.Clamp(referenceLeft, 0, WindowRegion.ReferenceWidth),
+                (float)Math.Clamp(referenceTop, 0, WindowRegion.ReferenceHeight),
+                (float)Math.Clamp(referenceRight, 0, WindowRegion.ReferenceWidth),
+                (float)Math.Clamp(referenceBottom, 0, WindowRegion.ReferenceHeight));
             if (box.Area > 0)
             {
                 if (isAutoReverseMarker)
@@ -85,15 +96,22 @@ public sealed partial class YoloModel
             }
         }
 
-        const int gridWidth = 480, gridHeight = 270;
         var masks = new byte[gridWidth * gridHeight];
         using var weights = Mat.FromPixelData(channels, protoHeight * protoWidth, MatType.CV_32FC1, prototypes.ToArray());
         using var empty = new Mat();
         using var logits = new Mat();
         var sampleX = Enumerable.Range(0, gridWidth)
-            .Select(x => Math.Clamp((int)((padX + x * frame.Width * scale / gridWidth) * protoWidth / width), 0, protoWidth - 1)).ToArray();
+            .Select(x =>
+            {
+                var frameX = clientArea.X + x * (double)clientArea.Width / gridWidth;
+                return Math.Clamp((int)((padX + frameX * scale) * protoWidth / width), 0, protoWidth - 1);
+            }).ToArray();
         var sampleY = Enumerable.Range(0, gridHeight)
-            .Select(y => Math.Clamp((int)((padY + y * frame.Height * scale / gridHeight) * protoHeight / height), 0, protoHeight - 1)).ToArray();
+            .Select(y =>
+            {
+                var frameY = clientArea.Y + y * (double)clientArea.Height / gridHeight;
+                return Math.Clamp((int)((padY + frameY * scale) * protoHeight / height), 0, protoHeight - 1);
+            }).ToArray();
         var threshold = Math.Log(options.MaskThreshold / (100d - options.MaskThreshold));
         foreach (var group in candidates.GroupBy(box => box.Label))
         {
@@ -107,10 +125,10 @@ public sealed partial class YoloModel
                 using var vector = Mat.FromPixelData(1, channels, MatType.CV_32FC1, coefficients);
                 Cv2.Gemm(vector, weights, 1, empty, 0, logits);
                 logits.GetArray(out float[] values);
-                var x0 = Math.Clamp((int)Math.Floor((box.Left - padX) / (frame.Width * scale) * gridWidth), 0, gridWidth);
-                var y0 = Math.Clamp((int)Math.Floor((box.Top - padY) / (frame.Height * scale) * gridHeight), 0, gridHeight);
-                var x1 = Math.Clamp((int)Math.Ceiling((box.Right - padX) / (frame.Width * scale) * gridWidth), 0, gridWidth);
-                var y1 = Math.Clamp((int)Math.Ceiling((box.Bottom - padY) / (frame.Height * scale) * gridHeight), 0, gridHeight);
+                var x0 = Math.Clamp((int)Math.Floor(box.Left * gridWidth / WindowRegion.ReferenceWidth), 0, gridWidth);
+                var y0 = Math.Clamp((int)Math.Floor(box.Top * gridHeight / WindowRegion.ReferenceHeight), 0, gridHeight);
+                var x1 = Math.Clamp((int)Math.Ceiling(box.Right * gridWidth / WindowRegion.ReferenceWidth), 0, gridWidth);
+                var y1 = Math.Clamp((int)Math.Ceiling(box.Bottom * gridHeight / WindowRegion.ReferenceHeight), 0, gridHeight);
                 var role = box.Label == seaId ? 1 : box.Label == beachId ? 2 : 4;
                 for (var y = y0; y < y1; y++)
                 for (var x = x0; x < x1; x++)

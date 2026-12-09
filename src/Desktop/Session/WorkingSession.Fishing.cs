@@ -10,6 +10,7 @@ namespace XXB.Desktop.Session;
 internal sealed partial class WorkingSession
 {
     private static readonly TimeSpan DefaultFishingFrameDelay = TimeSpan.FromMilliseconds(33);
+    private static readonly TimeSpan TransientCaptureGracePeriod = TimeSpan.FromSeconds(1);
     private const float DragFishDetectionThreshold = .30f;
     private readonly FishingInput input = new();
     private long patrolMovementUntil;
@@ -71,6 +72,7 @@ internal sealed partial class WorkingSession
         var redLineClickIntervalMilliseconds = Math.Clamp(options.ReelVision.RedLineClickIntervalMilliseconds,
             ReelVisionOptions.MinimumRedLineClickTimingMilliseconds, ReelVisionOptions.MaximumRedLineClickTimingMilliseconds);
         var currentCaptureDelay = DefaultFishingFrameDelay;
+        TimeSpan? transientCaptureMissingSince = null;
         capture.SetFrameDelay(currentCaptureDelay);
         void ResetCycle()
         {
@@ -100,6 +102,32 @@ internal sealed partial class WorkingSession
 
             currentCaptureDelay = requestedDelay;
             capture.SetFrameDelay(requestedDelay);
+        }
+        bool PauseForTransientCaptureGap(CaptureResult result)
+        {
+            if (result.RetryDelay is null)
+            {
+                transientCaptureMissingSince = null;
+                return false;
+            }
+
+            var firstTransientFrameGap = transientCaptureMissingSince is null;
+            transientCaptureMissingSince ??= clock.Elapsed;
+            if (capture.LastCapturedFrame is { } lastCapture)
+                sequence = Math.Max(sequence, lastCapture.Sequence);
+            if (clock.Elapsed - transientCaptureMissingSince.Value >= TransientCaptureGracePeriod)
+                return false;
+
+            ReleaseFishingInput();
+            if (firstTransientFrameGap)
+            {
+                patrol = null;
+                PauseCoastPatrol();
+                detector.ResetMotion();
+                previousCoastAction = default;
+                SetPhase(ModuleId.Fishing, result.Reason ?? "等待截图");
+            }
+            return true;
         }
         long sprintPressedAt = 0;
         // 奔跑：检测线程每轮采样左 Shift 的物理状态，这里只在「该按却没按」时补按，两次补按间隔 ≥1 秒。
@@ -141,6 +169,12 @@ internal sealed partial class WorkingSession
                 var live = capture.Latest;
                 if (live.Frame is not { } liveFrame)
                 {
+                    if (PauseForTransientCaptureGap(live))
+                    {
+                        await Task.Delay(40, cancellationToken);
+                        continue;
+                    }
+
                     FishingPreview = null;
                     detector.Submit(new FishingDetectionRequest { Stage = frameStage });
                     ResetNavigationTabGuard();
@@ -154,6 +188,7 @@ internal sealed partial class WorkingSession
                     await Task.Delay(40, cancellationToken);
                     continue;
                 }
+                transientCaptureMissingSince = null;
                 if (ShouldWaitForFishingWindow(SafeMode, FishingInput.IsForeground(liveFrame), BackgroundReel))
                 {
                     FishingPreview = null;
@@ -211,6 +246,19 @@ internal sealed partial class WorkingSession
 
                 sequence = snapshot.FrameSequence;
                 var frame = snapshot.Frame;
+                var currentCapture = capture.Latest;
+                if (currentCapture.Frame is null)
+                {
+                    if (PauseForTransientCaptureGap(currentCapture))
+                    {
+                        await Task.Delay(40, cancellationToken);
+                        continue;
+                    }
+
+                    ReleaseFishingInput();
+                    ResetCycle();
+                    continue;
+                }
                 if (snapshot.ModelError is { } modelError && modelError != lastModelError)
                 {
                     lastModelError = modelError;
@@ -328,9 +376,6 @@ internal sealed partial class WorkingSession
                 var direction = snapshot.Direction;
                 var patrolPreview = snapshot.Patrol;
                 var coastObservation = snapshot.Coast;
-                if (PreviewVisible && showPreview)
-                    FishingPreview = new(frame, detections, patrolPreview, direction, coastObservation?.Heading,
-                        radius, Environment.TickCount64, searchRegion);
                 if (needPatrol && !navigationTabPaused && snapshot.LineReady && !fishSighted)
                 {
                     CoastlineDecision decision;
@@ -409,12 +454,23 @@ internal sealed partial class WorkingSession
                 };
                 var biteDetectedAt = observed.Bite ? snapshot.CapturedAt : (long?)null;
                 cancellationToken.ThrowIfCancellationRequested();
-                if (capture.Latest.Frame is not { } active || active.Window != frame.Window || active.ProcessId != frame.ProcessId)
+                var activeCapture = capture.Latest;
+                if (activeCapture.Frame is not { } active ||
+                    active.Window != frame.Window || active.ProcessId != frame.ProcessId)
                 {
                     ReleaseFishingInput();
+                    if (PauseForTransientCaptureGap(activeCapture))
+                    {
+                        await Task.Delay(40, cancellationToken);
+                        continue;
+                    }
+
                     ResetCycle();
                     continue;
                 }
+                if (PreviewVisible && showPreview)
+                    FishingPreview = new(frame, detections, patrolPreview, direction, coastObservation?.Heading,
+                        radius, Environment.TickCount64, searchRegion);
                 now = clock.Elapsed;
                 if (runLog is not null && runLog.ObserveRedLine(stage, observed.RedLine))
                     Log(LogLevel.Normal, "钓鱼", "检测到红线");

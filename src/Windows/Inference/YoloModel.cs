@@ -47,6 +47,9 @@ public sealed partial class YoloModel(string path, OnnxBackend backend, string? 
         var results = new (FishingPoint? Point, float Score)[3];
         List<DetectionBox>? boxes = includeBoxes ? [] : null;
         List<DetectionBox>? fishBoxes = includeFishCandidates ? [] : null;
+        if (!CaptureCoordinateMapper.TryGetClientArea(frame, out var clientArea))
+            return new(null, null, boxes);
+
         for (var index = 0; index < count; index++)
         {
             var label = nms ? (int)tensor[0, index, 5] : 0;
@@ -65,10 +68,11 @@ public sealed partial class YoloModel(string path, OnnxBackend backend, string? 
             var y = nms ? (tensor[0, index, 1] + tensor[0, index, 3]) / 2 : tensor[0, 1, index];
             var nx = (x - padX) / scale;
             var ny = (y - padY) / scale;
-            if (!double.IsFinite(nx) || !double.IsFinite(ny) || nx < 0 || nx >= frame.Width || ny < 0 || ny >= frame.Height)
+            if (!double.IsFinite(nx) || !double.IsFinite(ny) ||
+                nx < 0 || nx >= frame.Width || ny < 0 || ny >= frame.Height ||
+                !CaptureCoordinateMapper.TryMapFramePointToReference(frame, nx, ny, out var referenceX, out var referenceY))
                 continue;
-            var point = new FishingPoint(nx * WindowRegion.ReferenceWidth / frame.Width,
-                ny * WindowRegion.ReferenceHeight / frame.Height, label);
+            var point = new FishingPoint(referenceX, referenceY, label);
             if (label == 0 && searchRegion is { } area && !area.Contains(point.X, point.Y))
                 continue;
             if (score > results[label].Score)
@@ -79,9 +83,12 @@ public sealed partial class YoloModel(string path, OnnxBackend backend, string? 
             var halfHeight = nms ? (tensor[0, index, 3] - tensor[0, index, 1]) / 2 : tensor[0, 3, index] / 2;
             if (!(halfWidth > 0 && halfHeight > 0) || !float.IsFinite(halfWidth) || !float.IsFinite(halfHeight))
                 continue;
-            var dx = halfWidth * WindowRegion.ReferenceWidth / (scale * frame.Width);
-            var dy = halfHeight * WindowRegion.ReferenceHeight / (scale * frame.Height);
-            var box = new DetectionBox(label, point.X - dx, point.Y - dy, point.X + dx, point.Y + dy, score);
+            var dx = halfWidth * WindowRegion.ReferenceWidth / (scale * clientArea.Width);
+            var dy = halfHeight * WindowRegion.ReferenceHeight / (scale * clientArea.Height);
+            var box = new DetectionBox(label,
+                Math.Max(0, point.X - dx), Math.Max(0, point.Y - dy),
+                Math.Min(WindowRegion.ReferenceWidth, point.X + dx),
+                Math.Min(WindowRegion.ReferenceHeight, point.Y + dy), score);
             boxes?.Add(box);
             if (label == 0)
                 fishBoxes?.Add(box);
@@ -122,6 +129,9 @@ public sealed partial class YoloModel(string path, OnnxBackend backend, string? 
     public WhiteLineSample? FindWhiteLine(CapturedFrame frame, float threshold, WhiteLineOptions options, int radius,
         PatrolPreview? preview = null)
     {
+        if (!CaptureCoordinateMapper.TryGetClientArea(frame, out var clientArea))
+            return null;
+
         var (tensor, scale, padX, padY) = Predict(frame);
         if (tensor.Rank != 3)
             throw new InvalidOperationException("白线模型输出格式不受支持。");
@@ -142,8 +152,10 @@ public sealed partial class YoloModel(string path, OnnxBackend backend, string? 
         {
             if (x < 280 && y >= 975)
                 continue;
-            var column = Math.Min(width - 1, (int)((x * (frame.Width * scale / 1920) + padX) * width / inputWidth));
-            var row = Math.Min(height - 1, (int)((y * (frame.Height * scale / 1080) + padY) * height / inputHeight));
+            var frameX = clientArea.X + x * (double)clientArea.Width / WindowRegion.ReferenceWidth;
+            var frameY = clientArea.Y + y * (double)clientArea.Height / WindowRegion.ReferenceHeight;
+            var column = Math.Clamp((int)((frameX * scale + padX) * width / inputWidth), 0, width - 1);
+            var row = Math.Clamp((int)((frameY * scale + padY) * height / inputHeight), 0, height - 1);
             if (tensor[0, row, column] >= threshold)
                 pixels[(y - top) * maskWidth + x - left] = 1;
         }

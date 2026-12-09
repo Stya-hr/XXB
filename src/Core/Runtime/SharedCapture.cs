@@ -7,6 +7,7 @@ public sealed class SharedCapture : IDisposable, IAsyncDisposable
 {
     private static readonly CaptureResult Empty = new(null, null);
     private static readonly CaptureResult Stale = new(null, "截图没有更新");
+    private static readonly TimeSpan FailedCaptureRetryDelay = TimeSpan.FromMilliseconds(500);
     private IWindowCapture capture;
     private IWindowCapture? replacement;
     private readonly TimeSpan frameAge;
@@ -14,6 +15,8 @@ public sealed class SharedCapture : IDisposable, IAsyncDisposable
     private readonly TaskCompletionSource workerStopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TimeSpan frameDelay = TimeSpan.FromMilliseconds(33);
     private Snapshot latest = new(Empty, 0);
+    private CapturedFrame? lastFrame;
+    private CapturedFrame? lastPrimaryFrame;
     private WindowIdentity? target;
     private long publishedSequence;
     private long generation;
@@ -37,6 +40,21 @@ public sealed class SharedCapture : IDisposable, IAsyncDisposable
                 ? Stale : snapshot.Result;
         }
     }
+
+    public CapturedFrame? PreviewFrame
+    {
+        get
+        {
+            var result = Latest;
+            if (result.Frame is { } frame)
+                return result.IsFallback ? Volatile.Read(ref lastPrimaryFrame) ?? frame : frame;
+            return result.RetryDelay.HasValue
+                ? Volatile.Read(ref lastPrimaryFrame) ?? Volatile.Read(ref lastFrame)
+                : null;
+        }
+    }
+
+    public CapturedFrame? LastCapturedFrame => Volatile.Read(ref lastFrame);
 
     public void SetFrameDelay(TimeSpan delay)
     {
@@ -74,6 +92,8 @@ public sealed class SharedCapture : IDisposable, IAsyncDisposable
                 generation++;
                 retryAt = 0;
                 Volatile.Write(ref latest, new Snapshot(Empty, 0));
+                Volatile.Write(ref lastFrame, null);
+                Volatile.Write(ref lastPrimaryFrame, null);
                 Monitor.PulseAll(gate);
             }
         }
@@ -92,6 +112,8 @@ public sealed class SharedCapture : IDisposable, IAsyncDisposable
             target = identity;
             retryAt = 0;
             Volatile.Write(ref latest, new Snapshot(Empty, 0));
+            Volatile.Write(ref lastFrame, null);
+            Volatile.Write(ref lastPrimaryFrame, null);
             Monitor.PulseAll(gate);
         }
     }
@@ -104,6 +126,8 @@ public sealed class SharedCapture : IDisposable, IAsyncDisposable
             target = null;
             retryAt = 0;
             Volatile.Write(ref latest, new Snapshot(Empty, 0));
+            Volatile.Write(ref lastFrame, null);
+            Volatile.Write(ref lastPrimaryFrame, null);
             Monitor.PulseAll(gate);
         }
     }
@@ -120,6 +144,8 @@ public sealed class SharedCapture : IDisposable, IAsyncDisposable
             target = null;
             retryAt = 0;
             Volatile.Write(ref latest, new Snapshot(Empty, 0));
+            Volatile.Write(ref lastFrame, null);
+            Volatile.Write(ref lastPrimaryFrame, null);
             Monitor.PulseAll(gate);
         }
     }
@@ -192,14 +218,26 @@ public sealed class SharedCapture : IDisposable, IAsyncDisposable
                         continue;
 
                     if (result.Frame is { } frame)
+                    {
                         result = result with { Frame = frame with { Sequence = ++publishedSequence } };
+                        Volatile.Write(ref lastFrame, result.Frame);
+                        if (!result.IsFallback)
+                            Volatile.Write(ref lastPrimaryFrame, result.Frame);
+                    }
 
                     var capturedAt = Stopwatch.GetTimestamp();
                     Volatile.Write(ref latest, new Snapshot(result, capturedAt));
-                    retryAt = result.Frame is null ? capturedAt + Stopwatch.Frequency / 2 : 0;
+                    var retryDelay = result.Frame is null
+                        ? result.RetryDelay is { } requestedDelay && requestedDelay >= TimeSpan.Zero
+                            ? requestedDelay
+                            : FailedCaptureRetryDelay
+                        : TimeSpan.Zero;
+                    retryAt = result.Frame is null && retryDelay > TimeSpan.Zero
+                        ? capturedAt + (long)(retryDelay.TotalSeconds * Stopwatch.Frequency)
+                        : 0;
                     var remainingDelay = frameDelay - Stopwatch.GetElapsedTime(captureStartedAt);
                     Monitor.Wait(gate, result.Frame is null
-                        ? TimeSpan.FromMilliseconds(500)
+                        ? retryDelay
                         : remainingDelay > TimeSpan.Zero ? remainingDelay : TimeSpan.Zero);
                 }
             }

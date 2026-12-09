@@ -14,7 +14,8 @@ internal sealed partial class WorkingSession
     private const int PreviousDefaultBiteCaptureIntervalMilliseconds = 5;
     private const int PreviousDefaultSightingWindowMilliseconds = 1000;
     private const int PreviousDefaultSightingHitPercent = 80;
-    internal const int BuiltinPresetVersion = 6;
+    private const int PreviousDefaultCastArrival = 50;
+    internal const int BuiltinPresetVersion = 7;
     private const string ReelOnlyTemplateName = "仅识别拉线（后台）";
     private const string DefaultFishingTemplateName = ReelOnlyTemplateName;
 
@@ -30,6 +31,7 @@ internal sealed partial class WorkingSession
             templates = MigrateBuiltinStaminaRegions(templates);
             templates = MigrateBuiltinBiteCaptureIntervals(templates);
             templates = MigrateBuiltinSightingBars(templates);
+            templates = MigrateBuiltinCastArrivals(templates);
             migrateTemplates = true;
         }
         var builtins = CreateBuiltinPresets(version);
@@ -163,6 +165,25 @@ internal sealed partial class WorkingSession
                             SightingWindowMilliseconds = FindFishOptions.DefaultSightingWindowMilliseconds,
                             SightingHitPercent = FindFishOptions.DefaultSightingHitPercent
                         }
+                    }
+                }
+            };
+        }).ToArray();
+
+    private static FishingTemplateEntry[] MigrateBuiltinCastArrivals(IReadOnlyList<FishingTemplateEntry> entries) =>
+        entries.Select(item =>
+        {
+            if (item.Name is not ("海钓" or "湖钓" or ReelOnlyTemplateName) ||
+                item.Preset is not { Options.CastMotion: { Arrival: PreviousDefaultCastArrival } cast } preset)
+                return item;
+
+            return item with
+            {
+                Preset = preset with
+                {
+                    Options = preset.Options with
+                    {
+                        CastMotion = cast with { Arrival = FishingOptions.DefaultCastArrival }
                     }
                 }
             };

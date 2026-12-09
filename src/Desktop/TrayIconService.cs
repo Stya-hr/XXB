@@ -1,7 +1,10 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
+using System.Windows.Media;
 
 namespace XXB.Desktop;
 
@@ -25,22 +28,24 @@ internal sealed class TrayIconService : IDisposable
     private const uint WmRButtonUp = 0x0205;
     private const uint NinSelect = 0x0400;
     private const uint NinKeySelect = 0x0401;
-    private const uint MfString = 0x00000000;
-    private const uint MfSeparator = 0x00000800;
-    private const uint TpmRightButton = 0x0002;
-    private const uint TpmReturnCommand = 0x0100;
-    private const uint ShowCommand = 1;
-    private const uint ExitCommand = 2;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoActivate = 0x0010;
 
     private static readonly Guid IconGuid = new("e95a6073-65dd-4fc6-93ad-5a7c7af4c837");
     private static readonly uint TaskbarCreatedMessage = RegisterWindowMessage("TaskbarCreated");
+    private static readonly IntPtr HwndTopmost = new(-1);
+    private static readonly IntPtr HwndNotTopmost = new(-2);
 
     private readonly Window window;
     private readonly Action restoreWindow;
     private readonly Action exitApplication;
+    private readonly ContextMenu contextMenu;
     private HwndSource? source;
     private IntPtr windowHandle;
     private IntPtr iconHandle;
+    private IntPtr menuHandle;
+    private Action? pendingMenuAction;
     private bool ownsIconHandle;
     private bool iconAdded;
     private bool usesVersion4;
@@ -51,6 +56,25 @@ internal sealed class TrayIconService : IDisposable
         this.window = window;
         this.restoreWindow = restoreWindow;
         this.exitApplication = exitApplication;
+
+        contextMenu = new ContextMenu
+        {
+            Style = (Style)Application.Current.FindResource("TrayContextMenuStyle"),
+            Placement = PlacementMode.MousePoint
+        };
+        var showWindowItem = CreateMenuItem("显示主窗口", "\uE80F");
+        showWindowItem.Click += (_, _) => QueueMenuAction(restoreWindow);
+        var exitItem = CreateMenuItem("退出", "\uE8BB");
+        exitItem.Click += (_, _) => QueueMenuAction(exitApplication);
+        contextMenu.Items.Add(showWindowItem);
+        contextMenu.Items.Add(new Separator
+        {
+            Style = (Style)Application.Current.FindResource("TrayMenuSeparatorStyle")
+        });
+        contextMenu.Items.Add(exitItem);
+        contextMenu.Opened += OnContextMenuOpened;
+        contextMenu.Closed += OnContextMenuClosed;
+
         window.SourceInitialized += OnSourceInitialized;
     }
 
@@ -134,45 +158,83 @@ internal sealed class TrayIconService : IDisposable
 
     private void ShowContextMenu()
     {
-        var menu = CreatePopupMenu();
-        if (menu == IntPtr.Zero)
+        if (!GetCursorPos(out var position))
             return;
 
-        try
+        if (!SetForegroundWindow(windowHandle))
+            Debug.WriteLine("Windows declined foreground activation for the tray menu; its popup will be raised separately.");
+
+        contextMenu.IsOpen = true;
+    }
+
+    private static MenuItem CreateMenuItem(string header, string glyph) => new()
+    {
+        Header = header,
+        Icon = new TextBlock
         {
-            if (!AppendMenu(menu, MfString, ShowCommand, "显示主窗口") ||
-                !AppendMenu(menu, MfSeparator, 0, null) ||
-                !AppendMenu(menu, MfString, ExitCommand, "退出"))
+            Text = glyph,
+            FontFamily = new FontFamily("Segoe MDL2 Assets"),
+            FontSize = 15,
+            VerticalAlignment = VerticalAlignment.Center
+        },
+        Style = (Style)Application.Current.FindResource("TrayMenuItemStyle")
+    };
+
+    private void QueueMenuAction(Action action)
+    {
+        pendingMenuAction = action;
+        contextMenu.IsOpen = false;
+    }
+
+    private void OnContextMenuOpened(object? sender, RoutedEventArgs e)
+    {
+        if (PresentationSource.FromVisual(contextMenu) is not HwndSource menuSource ||
+            menuSource.Handle == IntPtr.Zero)
+        {
+            Debug.WriteLine("Could not resolve the tray menu popup window.");
+            return;
+        }
+
+        menuHandle = menuSource.Handle;
+        if (!SetWindowPos(
+                menuHandle,
+                HwndTopmost,
+                0,
+                0,
+                0,
+                0,
+                SwpNoMove | SwpNoSize | SwpNoActivate))
+        {
+            Debug.WriteLine($"Could not raise the tray menu popup. Win32 error: {Marshal.GetLastWin32Error()}.");
+        }
+    }
+
+    private void OnContextMenuClosed(object? sender, RoutedEventArgs e)
+    {
+        if (menuHandle != IntPtr.Zero)
+        {
+            if (!SetWindowPos(
+                    menuHandle,
+                    HwndNotTopmost,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SwpNoMove | SwpNoSize | SwpNoActivate))
             {
-                return;
+                Debug.WriteLine($"Could not restore the tray menu popup z-order. Win32 error: {Marshal.GetLastWin32Error()}.");
             }
 
-            if (!GetCursorPos(out var position))
-                return;
-
-            SetForegroundWindow(windowHandle);
-            var command = TrackPopupMenu(
-                menu,
-                TpmRightButton | TpmReturnCommand,
-                position.X,
-                position.Y,
-                0,
-                windowHandle,
-                IntPtr.Zero);
-            PostMessage(windowHandle, WmNull, IntPtr.Zero, IntPtr.Zero);
-
-            var data = CreateNotifyIconData();
-            ShellNotifyIcon(NimSetFocus, ref data);
-
-            if (command == ShowCommand)
-                restoreWindow();
-            else if (command == ExitCommand)
-                exitApplication();
+            menuHandle = IntPtr.Zero;
         }
-        finally
-        {
-            DestroyMenu(menu);
-        }
+
+        PostMessage(windowHandle, WmNull, IntPtr.Zero, IntPtr.Zero);
+        var data = CreateNotifyIconData();
+        ShellNotifyIcon(NimSetFocus, ref data);
+
+        var action = pendingMenuAction;
+        pendingMenuAction = null;
+        action?.Invoke();
     }
 
     private NotifyIconData CreateNotifyIconData() => new()
@@ -221,6 +283,10 @@ internal sealed class TrayIconService : IDisposable
         window.SourceInitialized -= OnSourceInitialized;
         source?.RemoveHook(OnWindowMessage);
         source = null;
+        pendingMenuAction = null;
+        contextMenu.IsOpen = false;
+        contextMenu.Opened -= OnContextMenuOpened;
+        contextMenu.Closed -= OnContextMenuClosed;
 
         if (windowHandle != IntPtr.Zero)
         {
@@ -293,13 +359,6 @@ internal sealed class TrayIconService : IDisposable
     private static extern bool DestroyIcon(IntPtr icon);
 
     [DllImport("user32.dll")]
-    private static extern IntPtr CreatePopupMenu();
-
-    [DllImport("user32.dll", EntryPoint = "AppendMenuW", CharSet = CharSet.Unicode)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool AppendMenu(IntPtr menu, uint flags, uint item, string? text);
-
-    [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetCursorPos(out NativePoint point);
 
@@ -307,21 +366,18 @@ internal sealed class TrayIconService : IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(IntPtr window);
 
-    [DllImport("user32.dll")]
-    private static extern uint TrackPopupMenu(
-        IntPtr menu,
-        uint flags,
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(
+        IntPtr window,
+        IntPtr insertAfter,
         int x,
         int y,
-        int reserved,
-        IntPtr window,
-        IntPtr rect);
+        int width,
+        int height,
+        uint flags);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool DestroyMenu(IntPtr menu);
 }

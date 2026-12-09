@@ -295,11 +295,11 @@ internal static partial class Program
         frame = frame with { Fish = fish };
         At(0.6, frame);
         Check(At(1.2, frame).Single().Kind == ActionKind.PressLeft, "cast after range dwell");
-        frame = frame with { Float = new FishingPoint(680, 370, 2) };
+        frame = frame with { Float = new FishingPoint(668, 382, 2) };
         At(1.8, frame);
         At(1.9, frame);
         Check(cycle.Stage == FishingStage.Drag, "untrusted bobber cannot release");
-        frame = frame with { Float = new FishingPoint(680, 370, 1) };
+        frame = frame with { Float = new FishingPoint(668, 382, 1) };
         At(2.0, frame);
         Check(At(2.4, frame).Single().Kind == ActionKind.ReleaseLeft && cycle.Stage == FishingStage.Bite, "release after bobber dwell");
         At(2.5, frame with { Bite = true });
@@ -1007,11 +1007,11 @@ internal static partial class Program
         var sweepFlip = search.Update(lost, TimeSpan.FromSeconds(4.8), false);
         Check(sweepFlip.Phase == "扫描海岸" && Math.Sign(sweepFlip.Turn) != Math.Sign(sweepStart.Turn),
             "the sweep alternates direction");
-        var sweepWide = search.Update(lost, TimeSpan.FromSeconds(7.9), false);
+        var sweepWide = search.Update(lost, TimeSpan.FromSeconds(5.9), false);
         Check(sweepWide.Phase == "扫描海岸" && !sweepWide.Stop &&
             Math.Abs(sweepWide.Turn) > Math.Abs(sweepStart.Turn),
             "the sweep widens as it approaches the end of its window");
-        Check(search.Update(lost, TimeSpan.FromSeconds(8.2), false).Stop,
+        Check(search.Update(lost, TimeSpan.FromSeconds(6.2), false).Stop,
             "stop patrolling only after both the hold and the sweep fail");
         var seaPatrol = new CoastlinePatrol(options with { AllowSeaOnlyNavigation = true });
         seaPatrol.Update(seaOnly, TimeSpan.Zero, false);

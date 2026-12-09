@@ -98,22 +98,27 @@ public sealed class FishingVision : IDisposable
             newCatchDialogueCue = null;
         if (stage is not (FishingStage.Bite or FishingStage.Reel) && !listenForBite)
             return new(fish, bobber, false, false, false);
+        if (!CaptureCoordinateMapper.TryGetClientArea(frame, out var clientArea))
+            return new(fish, bobber, false, false, false);
+
         var reeling = stage == FishingStage.Reel;
         var checkingBite = !reeling && (stage == FishingStage.Bite || listenForBite);
         using var native = NativeImage(frame);
         if (!reeling)
         {
-            return new(fish, bobber, checkingBite && Match(FishingImageSlot.Bite, native),
+            return new(fish, bobber, checkingBite && Match(FishingImageSlot.Bite, native, frame),
                 false, false);
         }
 
-        newCatchDialogueCue ??= Match(FishingImageSlot.NewCatchDialogue, native) ? "对话框图标模板" : null;
+        newCatchDialogueCue ??= Match(FishingImageSlot.NewCatchDialogue, native, frame) ? "对话框图标模板" : null;
         var newCatch = newCatchDialogueCue is not null;
-        var tool = Match(FishingImageSlot.Tool, native);
+        var tool = Match(FishingImageSlot.Tool, native, frame);
         var redLine = false;
         if (!newCatch)
         {
-            using var reference = ReferenceImage(native);
+            using var client = new Mat(native,
+                new Rect(clientArea.X, clientArea.Y, clientArea.Width, clientArea.Height));
+            using var reference = ReferenceImage(client);
             using var red = new Mat(reference, Crop(options.TensionRegion));
             redLine = HasRedLine(red, options);
         }
@@ -123,15 +128,22 @@ public sealed class FishingVision : IDisposable
 
     public bool DetectTool(CapturedFrame frame)
     {
+        if (!CaptureCoordinateMapper.TryGetClientArea(frame, out _))
+            return false;
         using var native = NativeImage(frame);
-        return Match(FishingImageSlot.Tool, native);
+        return Match(FishingImageSlot.Tool, native, frame);
     }
 
     public static bool DetectStamina(CapturedFrame frame, StaminaVisionOptions settings)
     {
+        if (!CaptureCoordinateMapper.TryGetClientArea(frame, out _))
+            return false;
+
         using var native = NativeImage(frame);
         var region = settings.Region.Normalize();
-        var bounds = FishingImageSearch.SearchBounds(region, native.Width, native.Height);
+        var bounds = FishingImageSearch.SearchBounds(region, native.Width, native.Height, frame);
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+            return false;
         using var source = new Mat(native, bounds);
         using var scaled = new Mat();
         using var stamina = new Mat();
@@ -146,9 +158,9 @@ public sealed class FishingVision : IDisposable
         return new(region.X, region.Y, region.Width, region.Height);
     }
 
-    private bool Match(FishingImageSlot slot, Mat frame) =>
+    private bool Match(FishingImageSlot slot, Mat image, CapturedFrame frame) =>
         searches.TryGetValue(slot, out var search) &&
-        search.Find(frame, SearchRegion(slot, options)) is not null;
+        search.Find(image, SearchRegion(slot, options), frame) is not null;
 
     public void Dispose()
     {

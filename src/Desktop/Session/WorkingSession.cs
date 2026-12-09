@@ -83,6 +83,14 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
                 };
                 migrateSettings = true;
             }
+            if (fishing?.CastMotion is { Arrival: PreviousDefaultCastArrival } oldCast)
+            {
+                fishing = fishing with
+                {
+                    CastMotion = oldCast with { Arrival = FishingOptions.DefaultCastArrival }
+                };
+                migrateSettings = true;
+            }
             settings = settings with
             {
                 Region = (settings.Region ?? DefaultOcrRegion).Normalize(),
@@ -157,7 +165,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         }
     }
     public IReadOnlyList<RecognitionCountGroup> RecognitionGroups { get; private set; } = [];
-    public CapturedFrame? PreviewFrame => PreviewVisible ? capture.Latest.Frame : null;
+    public CapturedFrame? PreviewFrame => PreviewVisible ? capture.PreviewFrame : null;
     public FishingPreviewFrame? FishingPreview { get; private set; }
     public PreviewPreferences PreviewPreferences { get; private set; } = new();
     public string PreviewStatus => PreviewVisible ? capture.Latest.Reason ?? "等待截图" : "预览已关闭";
