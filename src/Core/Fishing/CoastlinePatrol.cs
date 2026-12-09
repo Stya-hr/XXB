@@ -6,7 +6,7 @@ public enum CoastlineDirection { Left = 0, Right = 1, Auto = 2 }
 public sealed record CoastlineOptions(string Model = "", int Confidence = 35, int MaskThreshold = 50,
     int TargetX = 50, int ShoreGap = 120, double DockBack = 1.5, double DockRight = 3, double DockForward = 3,
     double DockCooldown = 3, int DockConfirm = 3, int TurnSpeed = 1000, int MinimumTurnSpeed = 1500,
-    bool AllowSeaOnlyNavigation = false, int MemoryMilliseconds = 2500)
+    bool AllowSeaOnlyNavigation = false, int MemoryMilliseconds = 2500, bool PushToSea = true)
 {
     public CoastlineDirection Direction { get; init; } = CoastlineDirection.Right;
 }
@@ -272,6 +272,8 @@ public readonly record struct CoastlineDecision(MovementKeys Keys, int Turn, str
     public bool DockDetour { get; init; }
     /// <summary>这一拍是沿用记忆里的观测/按键（短时丢检），不是新识别出来的。</summary>
     public bool FromMemory { get; init; }
+    /// <summary>这一拍属于"卡住时向海贴近"的短促点按。</summary>
+    public bool SeaPush { get; init; }
 }
 public enum CoastlineMotionState { Unknown, Moving, Stuck }
 
@@ -303,6 +305,7 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
     private TimeSpan rememberedAt;
     private MovementKeys rememberedMove;
     private TimeSpan rememberedMoveAt;
+    private TimeSpan? pushSince;
     private CoastlineDirection activeDirection = options.Direction == CoastlineDirection.Auto
         ? CoastlineDirection.Left
         : options.Direction;
@@ -323,6 +326,7 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         unresolvedPhase = null;
         remembered = null;
         rememberedMove = MovementKeys.None;
+        pushSince = null;
         dockHits = ready = 0;
         turnDirection = -1;
         steering = false;
@@ -333,11 +337,11 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
     {
         var interval = previousUpdate is { } previousTime ? (now - previousTime).TotalSeconds : .05;
         previousUpdate = now;
-        var memory = TimeSpan.FromMilliseconds(Math.Clamp(options.MemoryMilliseconds, 200, 5000));
+        var memory = TimeSpan.FromMilliseconds(Math.Clamp(options.MemoryMilliseconds, 0, 5000));
         // 记忆：短时丢检（模型这一帧没认出岸线）先沿用上一次完整观测，
-        // 记忆窗口内继续按原方向走，超过窗口才回落"寻找/扫描海岸"。
+        // 记忆窗口内继续按原方向走，超过窗口才回落"寻找/扫描海岸"；设为 0 即关闭。
         var fromMemory = false;
-        if (sample.Heading is null && remembered is { } seen && now - rememberedAt <= memory)
+        if (sample.Heading is null && memory > TimeSpan.Zero && remembered is { } seen && now - rememberedAt <= memory)
         {
             sample = seen;
             fromMemory = true;
@@ -411,6 +415,32 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             };
         }
         dockHits = 0;
+        // 卡住（光流确认推不动）时短促地向海贴近：W + 巡线侧向键，按一下松一下，帮镜头重新找到岸线。
+        if (stuck && options.PushToSea && pushSince is null)
+        {
+            pushSince = now;
+            ready = 0;
+            heading = null;
+            steering = false;
+            remembered = null;
+            rememberedMove = MovementKeys.None;
+        }
+        if (pushSince is { } pushStart)
+        {
+            if (now - pushStart >= SeaPush.Duration)
+            {
+                pushSince = null;
+                ready = 0;
+            }
+            else
+            {
+                var pushKeys = SeaPush.Keys(sideKey, now - pushStart);
+                return new(pushKeys, 0, pushKeys == MovementKeys.None ? "卡住：向海贴近（松手）" : "卡住：向海贴近")
+                {
+                    SeaPush = true
+                };
+            }
+        }
         if (sample.Heading is not { } observed)
         {
             ready = 0;

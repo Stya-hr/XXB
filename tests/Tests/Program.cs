@@ -947,11 +947,12 @@ internal static partial class Program
             .ToArray();
         Check(blockedIdle.All(decision => decision.Keys == MovementKeys.None && !decision.Stop),
             "do not substitute the right-side route when the selected left route is blocked");
-        // 光流报卡住不再触发后退；照常按岸线走。
+        // 光流报卡住：不再后退，改为短促点按 W + 巡线侧向键向海贴近。
         var stuck = sample with { Motion = CoastlineMotionState.Stuck };
-        var stuckKeep = patrol.Update(stuck, TimeSpan.FromSeconds(.4), false);
-        Check(stuckKeep is { Keys: MovementKeys.Right, Stop: false, FromMemory: false },
-            "optically stuck no longer retreats, the patrol keeps following the shore");
+        var stuckPush = patrol.Update(stuck, TimeSpan.FromSeconds(.4), false);
+        Check(stuckPush is { SeaPush: true, Stop: false } &&
+            stuckPush.Keys == (MovementKeys.Forward | MovementKeys.Right),
+            "optically stuck pushes toward the sea instead of retreating");
 
         // 记忆：短时丢检沿用上一帧观测继续走，超过窗口才回落"寻找海岸"。
         var memory = new CoastlinePatrol(options with { MemoryMilliseconds = 2500 });
@@ -979,6 +980,43 @@ internal static partial class Program
             idleHold is { Keys: MovementKeys.Right, FromMemory: true } &&
             idleExpired.Keys == MovementKeys.None && !idleExpired.FromMemory,
             "reuse the last movement keys while the route is briefly unreadable");
+
+        // 记忆开关：设为 0 时不再沿用上一次观测。
+        var noMemory = new CoastlinePatrol(options with { MemoryMilliseconds = 0 });
+        noMemory.Update(sample, TimeSpan.Zero, false);
+        noMemory.Update(sample, TimeSpan.FromSeconds(.1), false);
+        noMemory.Update(sample, TimeSpan.FromSeconds(.2), false);
+        Check(noMemory.Update(lost, TimeSpan.FromSeconds(.4), false).Phase == "寻找海岸",
+            "memory switch off falls back to scanning immediately");
+
+        // 向海贴近：节拍点按 W + 侧向键，方向跟着巡线方向（A/D）走。
+        Check(SeaPush.Keys(MovementKeys.Right, TimeSpan.Zero) == (MovementKeys.Forward | MovementKeys.Right) &&
+            SeaPush.Keys(MovementKeys.Right, TimeSpan.FromMilliseconds(300)) == MovementKeys.None &&
+            SeaPush.Keys(MovementKeys.Left, TimeSpan.FromMilliseconds(50)) == (MovementKeys.Forward | MovementKeys.Left),
+            "sea push pattern alternates press and gap on the patrol side");
+        var pushPatrol = new CoastlinePatrol(options with { PushToSea = true });
+        pushPatrol.Update(sample, TimeSpan.Zero, false);
+        pushPatrol.Update(sample, TimeSpan.FromSeconds(.1), false);
+        var pushPress = pushPatrol.Update(stuck, TimeSpan.FromSeconds(.2), false);
+        var pushGap = pushPatrol.Update(stuck, TimeSpan.FromSeconds(.5), false);
+        var pushAgain = pushPatrol.Update(stuck, TimeSpan.FromSeconds(.65), false);
+        Check(pushPress is { SeaPush: true, Keys: MovementKeys.Forward | MovementKeys.Right } &&
+            pushGap is { SeaPush: true, Keys: MovementKeys.None } &&
+            pushAgain is { SeaPush: true, Keys: MovementKeys.Forward | MovementKeys.Right },
+            "stuck pushes toward the sea in short taps then resumes");
+        var pushLeftPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Left });
+        pushLeftPatrol.Update(sample, TimeSpan.Zero, false);
+        pushLeftPatrol.Update(sample, TimeSpan.FromSeconds(.1), false);
+        var pushLeftKeys = pushLeftPatrol.Update(stuck, TimeSpan.FromSeconds(.2), false);
+        Check(pushLeftKeys.Keys == (MovementKeys.Forward | MovementKeys.Left) && pushLeftKeys.SeaPush,
+            "left patrol pushes toward the sea with A");
+        var noPush = new CoastlinePatrol(options with { PushToSea = false });
+        noPush.Update(sample, TimeSpan.Zero, false);
+        noPush.Update(sample, TimeSpan.FromSeconds(.1), false);
+        noPush.Update(sample, TimeSpan.FromSeconds(.2), false);
+        var noPushDecision = noPush.Update(stuck, TimeSpan.FromSeconds(.4), false);
+        Check(!noPushDecision.SeaPush && noPushDecision.Keys == MovementKeys.Right,
+            "sea push switch off keeps the normal patrol keys");
 
         // 暂停巡线要连记忆一起清掉。
         var resetMemory = new CoastlinePatrol(options);

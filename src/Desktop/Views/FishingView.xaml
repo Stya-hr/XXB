@@ -620,6 +620,10 @@
                                                VerticalAlignment="Center" Padding="0" />
                                     </DockPanel>
                                     <ItemsControl Style="{StaticResource FishingFieldList}" ItemsSource="{Binding CoastDetectionFields}" />
+                                    <controls:ToggleSwitch Content="丢检时沿用记忆" Style="{StaticResource FishingSwitch}"
+                                                           IsChecked="{Binding CoastlineMemory, Mode=TwoWay}"
+                                                           AutomationProperties.AutomationId="CoastlineMemory"
+                                                           ToolTip="这一帧没认出岸线时，沿用上一次观测继续走 2.5 秒，超过才回落扫描海岸。" />
                                     <controls:ToggleSwitch Content="仅识别海水时寻路" Style="{StaticResource FishingSwitch}"
                                                            IsChecked="{Binding CoastlineSeaOnlyNavigation, Mode=TwoWay}"
                                                            AutomationProperties.AutomationId="CoastlineSeaOnlyNavigation"
@@ -628,6 +632,10 @@
                                                            IsChecked="{Binding BackOffOnCooldown, Mode=TwoWay}"
                                                            AutomationProperties.AutomationId="BackOffOnCooldown"
                                                            ToolTip="巡线因找不到海岸停线后，先按住 S 往回走 2.5 秒再进入冷却等待；关闭则原地等冷却。" />
+                                    <controls:ToggleSwitch Content="卡住/冷却时向海贴近" Style="{StaticResource FishingSwitch}"
+                                                           IsChecked="{Binding CoastlinePushToSea, Mode=TwoWay}"
+                                                           AutomationProperties.AutomationId="CoastlinePushToSea"
+                                                           ToolTip="卡住或刚进冷却时，节拍点按 W + 巡线侧向键（向左巡线用 A，向右用 D）1.6 秒，帮镜头重新看到岸线。" />
                                     <Border Style="{StaticResource FishingDivider}" />
                                     <TextBlock Text="码头动作" Style="{StaticResource FishingHeading}" />
                                     <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding CoastlineFields[10]}" />

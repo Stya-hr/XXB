@@ -15,6 +15,9 @@ internal sealed partial class WorkingSession
     private readonly FishingInput input = new();
     private long patrolMovementUntil;
     private TimeSpan backOffUntil;
+    private TimeSpan seaPushStart;
+    private TimeSpan seaPushUntil;
+    private MovementKeys lastPatrolSide = MovementKeys.Right;
     private bool isReeling;
 
     internal static int NextNewCatchClickIntervalMilliseconds() => Random.Shared.Next(200, 601);
@@ -407,6 +410,11 @@ internal sealed partial class WorkingSession
                     }
                     input.SetMovement(frame, decision.Keys, SafeMode);
                     patrolDecision = decision;
+                    // 记住巡线用的是哪个侧向键，冷却时的向海贴近要跟着顺时针/逆时针走。
+                    if ((decision.Keys & MovementKeys.Left) != 0)
+                        lastPatrolSide = MovementKeys.Left;
+                    else if ((decision.Keys & MovementKeys.Right) != 0)
+                        lastPatrolSide = MovementKeys.Right;
                     patrolMovementUntil = SafeMode || decision.Keys == MovementKeys.None
                         ? 0 : Environment.TickCount64 + decision.HoldMilliseconds;
                     if (decision.Turn != 0)
@@ -419,11 +427,24 @@ internal sealed partial class WorkingSession
                         detector.ResetMotion();
                         previousCoastAction = default;
                         searchCooldown = now + TimeSpan.FromSeconds(30);
-                        if (options.BackOffOnCooldown && !SafeMode)
+                        if (useCoast && !SafeMode)
                         {
-                            backOffUntil = now + CooldownBackOff.Duration;
-                            Log(LogLevel.Normal, "钓鱼",
-                                $"冷却时后退 {CooldownBackOff.Duration.TotalSeconds:0.#} 秒脱离当前位置");
+                            var start = now;
+                            if (options.BackOffOnCooldown)
+                            {
+                                backOffUntil = now + CooldownBackOff.Duration;
+                                start = backOffUntil;
+                                Log(LogLevel.Normal, "钓鱼",
+                                    $"冷却时后退 {CooldownBackOff.Duration.TotalSeconds:0.#} 秒脱离当前位置");
+                            }
+                            if (coastOptions.PushToSea)
+                            {
+                                seaPushStart = start;
+                                seaPushUntil = start + SeaPush.Duration;
+                                Log(LogLevel.Normal, "钓鱼",
+                                    $"冷却时节拍点按 W+{(lastPatrolSide == MovementKeys.Left ? "A" : "D")} " +
+                                    $"{SeaPush.Duration.TotalSeconds:0.#} 秒向海贴近");
+                            }
                         }
                     }
                     // 只在真的在按方向键巡路时奔跑：站着确认海岸、绕码头、停手看鱼都不按。
@@ -452,18 +473,33 @@ internal sealed partial class WorkingSession
                     sprintPressedAt = 0;
                 }
 
-                // 停线冷却：按设置的时长按住 S 往后退，把人物带离卡住的位置；到点立刻松键。
+                // 停线冷却：先按设置的时长按住 S 往后退，再节拍点按 W+侧向键向海贴近；到点立刻松键。
                 if (backOffUntil != TimeSpan.Zero)
                 {
-                    if (CooldownBackOff.IsActive(options.BackOffOnCooldown, SafeMode, now, backOffUntil))
+                    if (now < backOffUntil)
                     {
                         input.SetMovement(frame, MovementKeys.Back, SafeMode);
                         SetPhase(ModuleId.Fishing, "冷却：后退脱离");
                     }
                     else
                     {
-                        input.SetMovement(frame, MovementKeys.None, SafeMode);
                         backOffUntil = TimeSpan.Zero;
+                        input.SetMovement(frame, MovementKeys.None, SafeMode);
+                    }
+                }
+                else if (seaPushUntil != TimeSpan.Zero)
+                {
+                    if (now < seaPushUntil)
+                    {
+                        var pushKeys = SeaPush.Keys(lastPatrolSide, now - seaPushStart);
+                        input.SetMovement(frame, pushKeys, SafeMode);
+                        if (pushKeys != MovementKeys.None)
+                            SetPhase(ModuleId.Fishing, "冷却：向海贴近");
+                    }
+                    else
+                    {
+                        seaPushUntil = TimeSpan.Zero;
+                        input.SetMovement(frame, MovementKeys.None, SafeMode);
                     }
                 }
 
@@ -796,6 +832,7 @@ internal sealed partial class WorkingSession
     {
         patrolMovementUntil = 0;
         backOffUntil = TimeSpan.Zero;
+        seaPushStart = seaPushUntil = TimeSpan.Zero;
         input.ReleaseAll();
         isReeling = false;
     }

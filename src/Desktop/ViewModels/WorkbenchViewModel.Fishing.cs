@@ -172,6 +172,31 @@ internal sealed partial class WorkbenchViewModel
         });
     }
 
+    /// <summary>丢检时沿用上一次观测 2.5 秒；关闭等价于 MemoryMilliseconds = 0。</summary>
+    public bool CoastlineMemory
+    {
+        get => session.FishingOptions.Coastline.MemoryMilliseconds > 0;
+        set => session.SetFishingOptions(session.FishingOptions with
+        {
+            Coastline = session.FishingOptions.Coastline with
+            {
+                MemoryMilliseconds = value ? DefaultCoastlineMemoryMilliseconds : 0
+            }
+        });
+    }
+
+    /// <summary>卡住或刚进冷却时，短促点按 W + 侧向键向海贴近。</summary>
+    public bool CoastlinePushToSea
+    {
+        get => session.FishingOptions.Coastline.PushToSea;
+        set => session.SetFishingOptions(session.FishingOptions with
+        {
+            Coastline = session.FishingOptions.Coastline with { PushToSea = value }
+        });
+    }
+
+    internal const int DefaultCoastlineMemoryMilliseconds = 2500;
+
     public IReadOnlyList<string> CoastlineDirections { get; } = ["向左", "向右", "自动"];
     public int CoastlineDirectionIndex
     {

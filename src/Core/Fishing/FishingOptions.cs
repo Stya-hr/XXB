@@ -108,3 +108,24 @@ public static class CooldownBackOff
     public static bool IsActive(bool enabled, bool safeMode, TimeSpan now, TimeSpan until) =>
         enabled && !safeMode && until != TimeSpan.Zero && now < until;
 }
+
+/// <summary>
+/// 向海贴近：卡住或刚进冷却时，短促地点按 W + 巡线侧向键，让镜头朝海压低、重新看到岸线。
+/// 按 <see cref="PressMilliseconds"/> 松 <see cref="GapMilliseconds"/>，总时长 <see cref="Duration"/>。
+/// </summary>
+public static class SeaPush
+{
+    public const int PressMilliseconds = 220;
+    public const int GapMilliseconds = 180;
+    public static readonly TimeSpan Duration = TimeSpan.FromSeconds(1.6);
+
+    /// <summary>相对阶段起点的按键：按下拍返回 W + 侧向键，松手拍返回 None。</summary>
+    public static MovementKeys Keys(MovementKeys side, TimeSpan elapsed)
+    {
+        var cycle = PressMilliseconds + GapMilliseconds;
+        var phase = (int)(elapsed.TotalMilliseconds % cycle);
+        return elapsed >= TimeSpan.Zero && phase >= 0 && phase < PressMilliseconds
+            ? MovementKeys.Forward | side
+            : MovementKeys.None;
+    }
+}
