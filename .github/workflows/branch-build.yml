@@ -18,3 +18,15 @@ jobs:
         run: dotnet restore XXB.slnx
       - name: Run unit tests
         run: dotnet test tests/Tests/Tests.csproj --configuration Release --no-restore --filter "TestCategory=Unit"
+      - name: Publish portable build
+        run: dotnet publish src/Desktop/Desktop.csproj --configuration Release --runtime win-x64 --self-contained false --output artifacts/publish/app
+      - name: Mark portable data root
+        shell: pwsh
+        run: New-Item -ItemType File -Path artifacts/publish/app/.xxb-portable -Force | Out-Null
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: xxb-portable-dev
+          path: artifacts/publish/**
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7
