@@ -860,6 +860,7 @@ internal static partial class Program
             Array.Fill(mask, y < 140 ? (byte)1 : (byte)2, y * width, width);
         var options = new CoastlineOptions();
         var sample = CoastlineObservation.FromMasks(mask, width, height, 240, 170);
+        var lost = sample with { Heading = null };
         Check(sample is
             {
                 Heading: .5, Gap: > 115 and < 125, Footing: true, RightClear: true, LeftClear: true,
@@ -1040,7 +1041,6 @@ internal static partial class Program
             $"(back={autoBack.Keys}, side={autoSide.Keys}, forward={autoForward.Keys}, done={autoDone.Phase})");
 
         var search = new CoastlinePatrol(options with { TurnSpeed = 1000, MinimumTurnSpeed = 400 });
-        var lost = sample with { Heading = null };
         var held = search.Update(lost, TimeSpan.Zero, false);
         Check(held.Turn == -20 && held.Phase == "寻找海岸" && !held.Stop,
             "use configured turn floor while still hunting for the coastline");
