@@ -38,6 +38,8 @@ public sealed record FishingOptions
     public bool AutoPatrol { get; init; } = true;
     /// <summary>寻路移动时按住左 Shift 奔跑；仅在 AutoPatrol 生效且方向键真的在按时按下。</summary>
     public bool Sprint { get; init; }
+    /// <summary>巡线因找不到海岸停线后，冷却期间先往回走一段，把人物带离当前位置。</summary>
+    public bool BackOffOnCooldown { get; init; } = true;
     public bool AutoFind { get; init; } = true;
     public bool Cast { get; init; } = true;
     public bool Reel { get; init; } = true;
@@ -96,4 +98,13 @@ public sealed record ReelVisionOptions(int BiteThreshold = 80, int LineSegments 
         var options = ImageSearches?.GetValueOrDefault(slot) ?? new();
         return slot == FishingImageSlot.Bite ? options with { Similarity = BiteThreshold } : options;
     }
+}
+
+/// <summary>停线冷却时的后退脱离：一段固定时长的 S，用来把人物从卡住的位置带开。</summary>
+public static class CooldownBackOff
+{
+    public static readonly TimeSpan Duration = TimeSpan.FromSeconds(2.5);
+
+    public static bool IsActive(bool enabled, bool safeMode, TimeSpan now, TimeSpan until) =>
+        enabled && !safeMode && until != TimeSpan.Zero && now < until;
 }

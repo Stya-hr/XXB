@@ -14,6 +14,7 @@ internal sealed partial class WorkingSession
     private const float DragFishDetectionThreshold = .30f;
     private readonly FishingInput input = new();
     private long patrolMovementUntil;
+    private TimeSpan backOffUntil;
     private bool isReeling;
 
     internal static int NextNewCatchClickIntervalMilliseconds() => Random.Shared.Next(200, 601);
@@ -418,6 +419,12 @@ internal sealed partial class WorkingSession
                         detector.ResetMotion();
                         previousCoastAction = default;
                         searchCooldown = now + TimeSpan.FromSeconds(30);
+                        if (options.BackOffOnCooldown && !SafeMode)
+                        {
+                            backOffUntil = now + CooldownBackOff.Duration;
+                            Log(LogLevel.Normal, "钓鱼",
+                                $"冷却时后退 {CooldownBackOff.Duration.TotalSeconds:0.#} 秒脱离当前位置");
+                        }
                     }
                     // 只在真的在按方向键巡路时奔跑：站着确认海岸、绕码头、停手看鱼都不按。
                     SetSprint(options.Sprint && !decision.Stop && decision.Keys != MovementKeys.None &&
@@ -443,6 +450,21 @@ internal sealed partial class WorkingSession
                 {
                     input.ReleaseSprint();
                     sprintPressedAt = 0;
+                }
+
+                // 停线冷却：按设置的时长按住 S 往后退，把人物带离卡住的位置；到点立刻松键。
+                if (backOffUntil != TimeSpan.Zero)
+                {
+                    if (CooldownBackOff.IsActive(options.BackOffOnCooldown, SafeMode, now, backOffUntil))
+                    {
+                        input.SetMovement(frame, MovementKeys.Back, SafeMode);
+                        SetPhase(ModuleId.Fishing, "冷却：后退脱离");
+                    }
+                    else
+                    {
+                        input.SetMovement(frame, MovementKeys.None, SafeMode);
+                        backOffUntil = TimeSpan.Zero;
+                    }
                 }
 
                 var stage = cycle.Stage;
@@ -773,6 +795,7 @@ internal sealed partial class WorkingSession
     private void ReleaseFishingInput()
     {
         patrolMovementUntil = 0;
+        backOffUntil = TimeSpan.Zero;
         input.ReleaseAll();
         isReeling = false;
     }

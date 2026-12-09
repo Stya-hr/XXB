@@ -362,6 +362,11 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public IReadOnlyList<FishingField> CoastlineFields { get; }
     public bool AutoPatrol { get => session.FishingOptions.AutoPatrol; set => session.SetFishingOptions(session.FishingOptions with { AutoPatrol = value }); }
     public bool Sprint { get => session.FishingOptions.Sprint; set => session.SetFishingOptions(session.FishingOptions with { Sprint = value }); }
+    public bool BackOffOnCooldown
+    {
+        get => session.FishingOptions.BackOffOnCooldown;
+        set => session.SetFishingOptions(session.FishingOptions with { BackOffOnCooldown = value });
+    }
     public bool AutoFind { get => session.FishingOptions.AutoFind; set => session.SetFishingOptions(session.FishingOptions with { AutoFind = value }); }
     public bool AutoCast { get => session.FishingOptions.Cast; set => session.SetFishingOptions(session.FishingOptions with { Cast = value }); }
     public bool AutoReel { get => session.FishingOptions.Reel; set => session.SetFishingOptions(session.FishingOptions with { Reel = value }); }

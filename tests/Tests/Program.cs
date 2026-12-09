@@ -1091,6 +1091,15 @@ internal static partial class Program
             overlayText.Contains("沿海岸巡逻（记忆）") && overlayText.Contains("[记忆]") &&
             overlayText.Contains("按键 D"),
             "overlay status text shows the current phase, memory flag and keys");
+        // 停线冷却时后退：默认开启，安全模式/超时/关闭开关都不生效。
+        Check(new FishingOptions().BackOffOnCooldown &&
+            JsonSerializer.Deserialize<FishingOptions>("{}") is { BackOffOnCooldown: true } &&
+            CooldownBackOff.IsActive(true, false, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)) &&
+            !CooldownBackOff.IsActive(false, false, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)) &&
+            !CooldownBackOff.IsActive(true, true, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)) &&
+            !CooldownBackOff.IsActive(true, false, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(2)) &&
+            !CooldownBackOff.IsActive(true, false, TimeSpan.Zero, TimeSpan.Zero),
+            "cooldown back-off is on by default and only runs outside safe mode inside its window");
         Console.WriteLine("PASS coastline geometry, directional movement, dock bypass and stuck recovery replay");
     }
 
