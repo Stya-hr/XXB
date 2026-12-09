@@ -979,6 +979,16 @@ internal static partial class Program
             leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(6), false).Keys == MovementKeys.Forward &&
             leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(9), false).Keys == MovementKeys.None,
             "replay dock bypass with the selected left side");
+        // 绕码头必须先确认 Shift 已松开：按住时原地等待，松开后才开始第一段后退。
+        var sprintDock = new CoastlinePatrol(options with { Direction = CoastlineDirection.Left });
+        sprintDock.Update(dockOnLeft, TimeSpan.FromSeconds(1), false, sprintHeld: true);
+        sprintDock.Update(dockOnLeft, TimeSpan.FromSeconds(1.1), false, sprintHeld: true);
+        var sprintBlocked = sprintDock.Update(dockOnLeft, TimeSpan.FromSeconds(1.2), false, sprintHeld: true);
+        var sprintReleased = sprintDock.Update(dockOnLeft, TimeSpan.FromSeconds(1.3), false, sprintHeld: false);
+        Check(sprintBlocked.Phase == "绕行码头：松开奔跑" && sprintBlocked.Keys == MovementKeys.None &&
+            sprintBlocked.DockDetour && sprintReleased.Keys == MovementKeys.Back &&
+            sprintReleased.Phase == "绕行码头：后退",
+            "dock detour holds still until the sprint key is confirmed released");
         // 自动换向模式绕码头走固定节奏：S 1.0s → A/D 2.0s → W 3.0s，三段结束立刻回到巡线，不再等冷却。
         // 自动模式从「向左」起步，因此码头要落在左带才会被确认。
         var autoPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Auto });

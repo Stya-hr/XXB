@@ -321,7 +321,7 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         heading = null;
     }
 
-    public CoastlineDecision Update(CoastlineObservation sample, TimeSpan now, bool safeMode)
+    public CoastlineDecision Update(CoastlineObservation sample, TimeSpan now, bool safeMode, bool sprintHeld = false)
     {
         var interval = previousUpdate is { } previousTime ? (now - previousTime).TotalSeconds : .05;
         previousUpdate = now;
@@ -379,6 +379,10 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         {
             if (++dockHits >= options.DockConfirm)
             {
+                // 绕码头全程不允许奔跑：Shift 还按着就先松手，等物理状态确认为松开再开始后退。
+                if (sprintHeld)
+                    return new(MovementKeys.None, 0, "绕行码头：松开奔跑") { DockDetour = true };
+
                 dockSince = now;
                 unresolvedSince = null;
                 return new(MovementKeys.Back, 0, "绕行码头：后退") { DockDetour = true };

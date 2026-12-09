@@ -217,7 +217,7 @@ internal sealed partial class WorkingSession
                     DetectLine = needPatrol && !navigationTabRecovery && !useCoast && line is not null,
                     DetectCoast = needPatrol && !navigationTabRecovery && useCoast && line is not null,
                     ListenForBite = listen,
-                    SprintPatrol = options.Sprint && needPatrol && navigationTabMissingSince is null && !SafeMode,
+                    SprintPatrol = needPatrol && navigationTabMissingSince is null && !SafeMode,
                     DetectNavigationTab = checkNavigationTab,
                     ShowPreview = showPreview,
                     FishThreshold = frameStage == FishingStage.Drag
@@ -383,7 +383,8 @@ internal sealed partial class WorkingSession
                     {
                         coast ??= new CoastlinePatrol(coastOptions);
                         coastPatrolActive = true;
-                        decision = coast.Update(observation, now, SafeMode);
+                        decision = coast.Update(observation, now, SafeMode,
+                            snapshot.SprintHeld || input.IsSprintHeld);
                         if (decision.Phase != lastCoastPhase)
                         {
                             lastCoastPhase = decision.Phase;

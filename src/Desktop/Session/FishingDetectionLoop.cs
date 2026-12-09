@@ -18,7 +18,7 @@ internal sealed record FishingDetectionRequest
     public bool DetectLine { get; init; }
     public bool DetectCoast { get; init; }
     public bool ListenForBite { get; init; }
-    /// <summary>寻路移动中需要按住左 Shift：本线程每轮采样物理按键状态，供主循环补按。</summary>
+    /// <summary>巡线期间需要知道左 Shift 的物理状态：本线程每轮采样，供主循环补按与绕码头前确认松开。</summary>
     public bool SprintPatrol { get; init; }
     public bool DetectNavigationTab { get; init; }
     public bool ShowPreview { get; init; }
