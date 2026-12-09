@@ -13,6 +13,10 @@ on:
         description: Existing vX.Y.Z tag to publish
         required: false
         type: string
+      github_assets_run_id:
+        description: Publish staged assets from a previous Actions run to GitHub only
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -113,7 +117,7 @@ jobs:
           fi
 
   release:
-    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.github_assets_run_id == '')
     needs: [build, sync-gitcode]
     runs-on: windows-latest
     steps:
@@ -241,7 +245,7 @@ jobs:
             -ReleaseBodyPath './CHANGELOG.md'
 
   publish-github-release:
-    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.github_assets_run_id == '')
     needs: [build, release]
     runs-on: ubuntu-latest
     permissions:
@@ -252,6 +256,35 @@ jobs:
         with:
           name: portable-release-assets-v${{ needs.build.outputs.release_version }}
           path: artifacts
+      - name: Publish GitHub Release and assets
+        uses: softprops/action-gh-release@v3.0.5
+        with:
+          tag_name: ${{ needs.build.outputs.release_tag }}
+          name: XXB ${{ needs.build.outputs.release_tag }}
+          body_path: artifacts/release-notes.md
+          files: |
+            artifacts/XXBv${{ needs.build.outputs.release_version }}-win-x64-portable*.zip
+            artifacts/XXB-update.json
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          make_latest: true
+          token: ${{ github.token }}
+
+  publish-github-release-from-artifact:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.github_assets_run_id != ''
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Download staged release assets
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: portable-release-assets-v${{ needs.build.outputs.release_version }}
+          path: artifacts
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.github_assets_run_id }}
       - name: Publish GitHub Release and assets
         uses: softprops/action-gh-release@v3.0.5
         with:
