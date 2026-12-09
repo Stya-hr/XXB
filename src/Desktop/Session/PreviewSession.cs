@@ -42,6 +42,8 @@ internal sealed class PreviewSession : IWorkbenchSession
     public string ThemeModeKey { get; private set; } = ThemeManager.DefaultKey;
     public string AccentThemeKey { get; private set; } = AccentThemeManager.DefaultKey;
     public bool PreviewVisible { get; private set; }
+    public bool OverlayVisible { get; private set; }
+    public void SetOverlay(bool enabled) => OverlayVisible = enabled;
     public string PreviewStatus => "等待检测画面";
     public PreviewPreferences PreviewPreferences { get; private set; } = new();
     public void SavePreviewPreferences(PreviewPreferences preferences) => PreviewPreferences = preferences;

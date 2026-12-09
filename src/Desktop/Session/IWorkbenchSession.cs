@@ -41,6 +41,8 @@ internal interface IWorkbenchSession
     string AccentThemeKey => AccentThemeManager.DefaultKey;
     void SetAccentThemeKey(string key) { }
     bool PreviewVisible { get; }
+    bool OverlayVisible => false;
+    void SetOverlay(bool enabled) { }
     bool CalibrationRunning => false;
     bool SupportsCalibration => false;
     YoloModelCatalog ModelCatalog => YoloModelCatalog.Application;

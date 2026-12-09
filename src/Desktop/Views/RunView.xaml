@@ -5,8 +5,15 @@
         <StackPanel>
             <DockPanel Margin="0,0,0,16" MinHeight="{StaticResource ControlHeight}">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Command="{Binding ToggleOverlay}" AutomationProperties.Name="{Binding OverlayLabel}"
+                            AutomationProperties.AutomationId="ToggleOverlay">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE890;" Style="{StaticResource Glyph}" />
+                            <TextBlock Text="{Binding OverlayLabel}" />
+                        </StackPanel>
+                    </Button>
                     <Button Command="{Binding TogglePreview}" AutomationProperties.Name="{Binding PreviewLabel}"
-                            AutomationProperties.AutomationId="TogglePreview">
+                            AutomationProperties.AutomationId="TogglePreview" Margin="8,0,0,0">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE7F4;" Style="{StaticResource Glyph}" />
                             <TextBlock Text="{Binding PreviewLabel}" />

@@ -12,6 +12,7 @@ public partial class MainWindow : WorkbenchWindow
 {
     private string? previousPage;
     private PreviewWindow? previewWindow;
+    private OverlayWindow? overlayWindow;
     private FlowerHybridizationBoard? flowerHybridizationBoard;
 
     public MainWindow()
@@ -64,6 +65,7 @@ public partial class MainWindow : WorkbenchWindow
         }
         UpdatePageContent(viewModel);
         UpdatePreviewWindow(viewModel);
+        UpdateOverlayWindow(viewModel);
     }
 
     private void UpdatePageContent(WorkbenchViewModel viewModel)
@@ -104,6 +106,25 @@ public partial class MainWindow : WorkbenchWindow
         }
     }
 
+    private void UpdateOverlayWindow(WorkbenchViewModel viewModel)
+    {
+        if (viewModel.OverlayVisible && overlayWindow is null)
+        {
+            var window = new OverlayWindow(viewModel.Session);
+            overlayWindow = window;
+            window.Closed += (_, _) =>
+            {
+                overlayWindow = null;
+                viewModel.Session.SetOverlay(false);
+            };
+            window.Show();
+        }
+        else if (!viewModel.OverlayVisible)
+        {
+            overlayWindow?.Close();
+        }
+    }
+
     protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
@@ -111,6 +132,7 @@ public partial class MainWindow : WorkbenchWindow
         {
             ReleaseModuleHotkeys();
             previewWindow?.Close();
+            overlayWindow?.Close();
         }
     }
 }

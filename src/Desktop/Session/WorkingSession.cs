@@ -156,6 +156,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     public IReadOnlyList<string> FishingTemplates { get; private set; } = [];
     public string? SelectedFishingTemplate => settings.SelectedFishingTemplate;
     public bool PreviewVisible { get; private set; }
+    public bool OverlayVisible => settings.OverlayVisible;
     public IReadOnlyList<LogEntry> Logs
     {
         get
@@ -387,6 +388,16 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         if (!enabled)
             FishingPreview = null;
         UpdateCapture();
+        Notify();
+    }
+
+    /// <summary>游戏内叠加开关：只影响叠加层，不改变预览窗口和截图策略。</summary>
+    public void SetOverlay(bool enabled)
+    {
+        if (settings.OverlayVisible == enabled)
+            return;
+        settings = settings with { OverlayVisible = enabled };
+        SaveSettings();
         Notify();
     }
 
@@ -845,7 +856,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         Dictionary<string, int>? CreatureTotals = null, bool RunAsAdministrator = false, string? SelectedFishingTemplate = null,
         ModuleHotkey? FishingHotkey = null, ModuleHotkey? RecognitionHotkey = null, string? AccentThemeKey = null,
         string? ThemeModeKey = null, bool LogCleanupEnabled = true, int LogRetentionDays = 0,
-        bool OpenSourceNoticeSeen = false, ScreenshotMethod CaptureMethod = ScreenshotMethod.PrintWindow)
+        bool OpenSourceNoticeSeen = false, ScreenshotMethod CaptureMethod = ScreenshotMethod.PrintWindow,
+        bool OverlayVisible = false)
     {
         public static Settings Default { get; } = new(null, false, DefaultOcrRegion,
             new(Backend.DirectML, 50), new(Backend.DirectML, 50));

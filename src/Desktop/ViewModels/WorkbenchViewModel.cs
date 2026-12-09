@@ -68,6 +68,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         ImportYoloModel = new UiCommand(ImportYoloModelFromDialog,
             () => !modelImportInProgress);
         TogglePreview = new UiCommand(_ => session.SetPreview(!session.PreviewVisible));
+        ToggleOverlay = new UiCommand(_ => session.SetOverlay(!session.OverlayVisible));
         OpenFishingTutorial = new UiCommand(_ => ShowFishingTutorial());
         OpenGitHubRepository = new UiCommand(_ => OpenGitHubRepositoryPage());
         CheckRuntimeEnvironment = new UiCommand(owner =>
@@ -199,6 +200,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public UiCommand CheckRuntimeEnvironment { get; }
     public ICommand StopAll => stopAll;
     public ICommand TogglePreview { get; }
+    public ICommand ToggleOverlay { get; }
     public ICommand PickPreviewRegion { get; }
     internal event Action<RecognitionRegion>? PreviewRegionRequested;
     public UiCommand ToggleCalibration { get; }
@@ -311,6 +313,8 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         }
     }
     public bool PreviewVisible => session.PreviewVisible;
+    public bool OverlayVisible => session.OverlayVisible;
+    public string OverlayLabel => session.OverlayVisible ? "关闭叠加" : "打开叠加";
     internal IWorkbenchSession Session => session;
     public string DataDirectory => session.DataDirectory;
     public string LogDirectory => session.LogDirectory;

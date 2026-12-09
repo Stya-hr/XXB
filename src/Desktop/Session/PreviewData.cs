@@ -21,4 +21,5 @@ internal sealed record PreviewPreferences(PreviewMarker Markers = PreviewMarker.
     bool Topmost = true, double? Left = null, double? Top = null, double Width = 900, double Height = 590);
 
 internal sealed record FishingPreviewFrame(CapturedFrame Frame, FishingDetections Detections, PatrolPreview? Patrol,
-    WhiteLineSample? Direction, double? CoastHeading, int Radius, long Timestamp, WindowRegion? SearchRegion);
+    WhiteLineSample? Direction, double? CoastHeading, int Radius, long Timestamp, WindowRegion? SearchRegion,
+    CoastlineDecision? Decision = null);

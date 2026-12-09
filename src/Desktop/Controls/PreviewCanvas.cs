@@ -430,7 +430,7 @@ public sealed class PreviewCanvas : FrameworkElement
     private static readonly Color BeachMaskColor = Color.FromRgb(255, 214, 92);
     private static readonly Color SeaMaskColor = Color.FromRgb(0, 176, 255);
 
-    private static BitmapSource CreateMask(PatrolMask mask)
+    internal static BitmapSource CreateMask(PatrolMask mask)
     {
         var colors = new byte[mask.Pixels.Length * 4];
         for (var i = 0; i < mask.Pixels.Length; i++)

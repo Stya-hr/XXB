@@ -207,7 +207,7 @@ internal sealed partial class WorkingSession
 
                 var listen = options.Reel && frameStage == FishingStage.Search && clock.Elapsed >= nextBiteScan;
                 var patrolModeNow = needPatrol && (patrol is not null || coast is not null);
-                var showPreview = PreviewVisible;
+                var showPreview = PreviewVisible || OverlayVisible;
                 var radius = patrol?.Radius ?? lineOptions.OuterRadius;
                 var confidence = GetInference(InferenceTask.Detection).Threshold / 100f;
                 detector.Submit(new FishingDetectionRequest
@@ -376,6 +376,7 @@ internal sealed partial class WorkingSession
                 var direction = snapshot.Direction;
                 var patrolPreview = snapshot.Patrol;
                 var coastObservation = snapshot.Coast;
+                var patrolDecision = default(CoastlineDecision);
                 if (needPatrol && !navigationTabPaused && snapshot.LineReady && !fishSighted)
                 {
                     CoastlineDecision decision;
@@ -404,6 +405,7 @@ internal sealed partial class WorkingSession
                             white.Keys == MovementKeys.None ? "寻找白线" : "沿白线巡线", white.Stop);
                     }
                     input.SetMovement(frame, decision.Keys, SafeMode);
+                    patrolDecision = decision;
                     patrolMovementUntil = SafeMode || decision.Keys == MovementKeys.None
                         ? 0 : Environment.TickCount64 + decision.HoldMilliseconds;
                     if (decision.Turn != 0)
@@ -470,9 +472,9 @@ internal sealed partial class WorkingSession
                     ResetCycle();
                     continue;
                 }
-                if (PreviewVisible && showPreview)
+                if (showPreview)
                     FishingPreview = new(frame, detections, patrolPreview, direction, coastObservation?.Heading,
-                        radius, Environment.TickCount64, searchRegion);
+                        radius, Environment.TickCount64, searchRegion, patrolDecision);
                 now = clock.Elapsed;
                 if (runLog is not null && runLog.ObserveRedLine(stage, observed.RedLine))
                     Log(LogLevel.Normal, "钓鱼", "检测到红线");

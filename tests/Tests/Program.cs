@@ -1085,6 +1085,19 @@ internal static partial class Program
         Check(unsafeIdle.All(decision => decision.Keys == MovementKeys.None && !decision.Stop) &&
             unsafeBack is { Keys: MovementKeys.Back, Stop: false, StuckRecovery: true },
             "do not walk an unsafe sea-only path, and back out instead of standing still");
+        // 游戏内叠加的状态文本
+        var overlayPreview = new FishingPreviewFrame(new CapturedFrame(1, 4, 4, new byte[64]), default, null, null,
+            .5, 260, 0, null, new CoastlineDecision(MovementKeys.Back, 0, "卡住脱困：后退") { StuckRecovery = true });
+        Check(OverlayWindow.DescribeKeys(MovementKeys.None) == "—" &&
+            OverlayWindow.DescribeKeys(MovementKeys.Back) == "S" &&
+            OverlayWindow.DescribeKeys(MovementKeys.Forward | MovementKeys.Right) == "W+D" &&
+            OverlayWindow.DescribeKeys(MovementKeys.Forward | MovementKeys.Left | MovementKeys.Back) == "W+A+S",
+            "overlay key chips describe the pressed movement keys");
+        Check(OverlayWindow.Describe(null) == "等待钓鱼数据" &&
+            OverlayWindow.Describe(overlayPreview) is var overlayText &&
+            overlayText.Contains("卡住脱困：后退") && overlayText.Contains("[脱困]") &&
+            overlayText.Contains("按键 S"),
+            "overlay status text shows the current phase, recovery flag and keys");
         Console.WriteLine("PASS coastline geometry, directional movement, dock bypass and stuck recovery replay");
     }
 
