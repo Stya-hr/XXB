@@ -145,6 +145,14 @@ internal sealed class OverlayWindow : Window
             return;
         }
 
+        // 只有目标窗口在前台时才显示，避免叠加层盖在桌面/其它窗口上。
+        if (GetForegroundWindow() != handle)
+        {
+            if (Visibility == Visibility.Visible)
+                Visibility = Visibility.Hidden;
+            return;
+        }
+
         var origin = default(NativePoint);
         if (!ClientToScreen(handle, ref origin))
         {
@@ -253,6 +261,9 @@ internal sealed class OverlayWindow : Window
 
     [DllImport("user32.dll")]
     private static extern bool ClientToScreen(nint handle, ref NativePoint point);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
     private static extern int GetWindowLong(nint handle, int index);
