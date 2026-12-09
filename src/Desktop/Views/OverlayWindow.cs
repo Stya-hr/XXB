@@ -98,6 +98,7 @@ internal sealed class OverlayWindow : Window
         var phase = decision?.Phase ?? "待机";
         var flag = decision switch
         {
+            { SeaPush: true } => "贴近",
             { FromMemory: true } => "记忆",
             { DockDetour: true } => "绕码头",
             _ => "巡线"
